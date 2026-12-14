@@ -1,0 +1,62 @@
+# TrustOrbit device agent
+
+The device agent reports the security settings of a laptop to TrustOrbit, so a company can show auditors that its laptops are encrypted, locked and up to date. It runs on macOS and Windows. It only reads, and it sends only the fields on a published list.
+
+The agent is under development. No release exists yet.
+
+## What it reads
+
+- Disk encryption: FileVault on macOS, BitLocker on Windows.
+- Screen lock: whether a password is asked when the screen wakes, and the idle time before the lock.
+- Automatic system updates.
+- Antivirus. On macOS the agent reads only whether an antivirus app is installed.
+- A password manager. The agent reads only whether one is installed.
+- The name, version, build and architecture of the system, and the agent's own version.
+
+`docs/published-list.md` will list each field, its type and how the agent reads it on each system. TrustOrbit refuses a report with a field that is not on that list.
+
+## What it never does
+
+- It reads no file, no browsing history, no keystrokes and no screen content. It sends no serial number, no user name and no host name.
+- It runs no command and no file that the server sends.
+- It does not update itself. A new version comes through its installer.
+- It sends nothing before a person signs it in.
+- It sends no telemetry. It calls only the API host of its region.
+
+## How it works
+
+The agent has two parts:
+
+- **The service** runs as a LaunchDaemon on macOS and as a LocalSystem service on Windows. It reads the settings and sends a report at the interval that the organization sets, from 1 to 24 hours.
+- **The user part** runs in the session of the person at the laptop. It shows a menu icon and the sign-in page.
+
+A person signs in inside the agent, with single sign-on or an email code. The user part hands the device token to the service over a local channel: a Unix socket on macOS, a named pipe on Windows. Each end checks the other before it trusts it. The service keeps the token in the System keychain on macOS and with DPAPI on Windows.
+
+Only the person at the console can sign in a laptop. On Windows, a Remote Desktop session cannot sign one in. The agent has no sign-out. Its token ends when the laptop moves to another person, when an Owner or Admin revokes it, or when the person leaves the organization.
+
+## Supported systems
+
+- macOS 13 or later, on Apple silicon and Intel.
+- Windows 10 22H2 and Windows 11, on x64 and ARM64.
+
+The installer refuses an older system.
+
+## Install
+
+A person downloads the installer from "Your devices" in TrustOrbit, once an Owner or Admin has turned on the device agent. Uninstalling needs administrator rights on the laptop.
+
+## Build from source
+
+The agent is written in Go. The `toolchain` line in `go.mod` pins the Go version.
+
+```sh
+go vet ./...
+go test ./...
+go build ./cmd/agentd ./cmd/agent
+```
+
+Test builds are not signed. Release installers are signed: with an Apple Developer ID and notarized on macOS, and with a code signing certificate on Windows.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
