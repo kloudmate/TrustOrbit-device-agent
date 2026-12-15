@@ -1,0 +1,314 @@
+// Package channel is the local channel between the service and the user part: JSON lines over a
+// Unix socket on macOS and a named pipe on Windows. Each end checks the other before it trusts it.
+package channel
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"sync"
+	"time"
+)
+
+const (
+	// MaxLine bounds each request and answer.
+	MaxLine = 16 << 10
+	// ExchangeTimeout bounds each read and write on each end.
+	ExchangeTimeout = 10 * time.Second
+	// MaxConnections bounds the open connections of the service. Each extra one is closed at once.
+	MaxConnections = 8
+)
+
+const (
+	KindStatus = "status"
+	KindSign   = "sign"
+	KindToken  = "token"
+)
+
+// The refusals of the service. None of them says why a peer was rejected.
+const (
+	ErrorPeerRejected = "peer_rejected"
+	ErrorBadRequest   = "bad_request"
+	ErrorFailed       = "failed"
+)
+
+// The states of the laptop in a status answer.
+const (
+	StateNeedsSignIn = "needs_sign_in"
+	StateReporting   = "reporting"
+	StatePaused      = "paused"
+	StateOffline     = "offline"
+	StateClock       = "clock"
+)
+
+type Request struct {
+	Kind  string        `json:"kind"`
+	Sign  *SignRequest  `json:"sign,omitempty"`
+	Token *TokenRequest `json:"token,omitempty"`
+}
+
+// SignRequest asks the service to sign the enrollment text of one sign-in with the device key.
+type SignRequest struct {
+	OrganizationID string `json:"organizationId"`
+	// SessionHash is the SHA-256 of the session token of host agent, in lowercase hex.
+	SessionHash string `json:"sessionHash"`
+}
+
+// TokenRequest hands the device token of a new enrollment to the service.
+type TokenRequest struct {
+	DeviceToken      string `json:"deviceToken"`
+	OrganizationID   string `json:"organizationId"`
+	OrganizationName string `json:"organizationName"`
+	LaptopID         string `json:"laptopId"`
+	LaptopName       string `json:"laptopName"`
+	IntervalHours    int    `json:"intervalHours"`
+	LatestVersion    string `json:"latestVersion"`
+}
+
+type Status struct {
+	State            string `json:"state"`
+	DeviceID         string `json:"deviceId"`
+	PublicKey        string `json:"publicKey"`
+	DefaultName      string `json:"defaultName"`
+	LaptopName       string `json:"laptopName"`
+	OrganizationName string `json:"organizationName"`
+	LastReportAt     string `json:"lastReportAt"`
+	UpdateAvailable  bool   `json:"updateAvailable"`
+	LatestVersion    string `json:"latestVersion"`
+}
+
+// Answer is the one answer to a request. It never holds the device token or the private key.
+type Answer struct {
+	Error     string  `json:"error,omitempty"`
+	Status    *Status `json:"status,omitempty"`
+	Signature string  `json:"signature,omitempty"`
+	Stored    bool    `json:"stored,omitempty"`
+}
+
+// Peer is what the system says about the process at the other end of a connection. The process
+// itself supplies none of it.
+type Peer struct {
+	// Account is a uid on macOS and the SID of the pipe token on Windows.
+	Account string
+	// ConsoleAccount is the account of the person at the screen, empty when nobody is signed in there.
+	ConsoleAccount string
+	// Path is the resolved image path of the peer process, empty when it cannot be read.
+	Path string
+	// SignatureErr is the failure of the code signature of the peer against the signer rule.
+	SignatureErr error
+	// Session and ConsoleSession are logon sessions on Windows. macOS leaves both 0, because there
+	// the console uid already rules out other sessions.
+	Session        uint32
+	ConsoleSession uint32
+}
+
+type Rules struct {
+	// UserPartPath is the resolved path of the installed user part.
+	UserPartPath string
+}
+
+// Admit lets a peer talk to the service. Each check holds together: the signature proves the code,
+// the path pins the install, and the console checks keep background, remote and run-as sessions
+// out. So only the person at the console signs a laptop in.
+func Admit(p Peer, r Rules) error {
+	switch {
+	case r.UserPartPath == "":
+		return errors.New("no user part path to admit")
+	case p.Path == "":
+		return errors.New("the image path of the peer cannot be read")
+	case p.SignatureErr != nil:
+		return fmt.Errorf("code signature fails the signer rule: %w", p.SignatureErr)
+	case p.Path != r.UserPartPath:
+		return errors.New("the peer is not the installed user part")
+	case p.ConsoleAccount == "":
+		return errors.New("nobody is signed in at the console")
+	case p.Account != p.ConsoleAccount:
+		return errors.New("the peer account is not the console account")
+	case p.Session != p.ConsoleSession:
+		return errors.New("the peer session is not the console session")
+	}
+	return nil
+}
+
+// Conn is one connection that the service accepted.
+type Conn interface {
+	io.ReadWriteCloser
+	SetDeadline(t time.Time) error
+	// Peer reads the facts of the peer from the system.
+	Peer() (Peer, error)
+}
+
+type Listener interface {
+	Accept() (Conn, error)
+	Close() error
+}
+
+// Handler serves the requests of an admitted peer.
+type Handler interface {
+	Status() Status
+	Sign(SignRequest) (string, error)
+	StoreToken(peer Peer, token TokenRequest) error
+}
+
+type ServeInput struct {
+	Listener Listener
+	Rules    Rules
+	Handler  Handler
+	Logger   *slog.Logger
+}
+
+// Serve accepts connections until the context ends. Each connection carries one request and one
+// answer.
+func Serve(ctx context.Context, in ServeInput) error {
+	stop := context.AfterFunc(ctx, func() { in.Listener.Close() })
+	defer stop()
+	open := make(chan struct{}, MaxConnections)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for {
+		conn, err := in.Listener.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		select {
+		case open <- struct{}{}:
+		default:
+			conn.Close()
+			in.Logger.Warn("channel connection closed", "cause", "too_many_connections")
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-open }()
+			serveConn(conn, in)
+		}()
+	}
+}
+
+func serveConn(conn Conn, in ServeInput) {
+	defer conn.Close()
+	if err := conn.SetDeadline(time.Now().Add(ExchangeTimeout)); err != nil {
+		in.Logger.Warn("channel connection closed", "cause", "deadline")
+		return
+	}
+	reader := bufio.NewReaderSize(conn, 4096)
+	answer := answerOf(conn, reader, in)
+	line, err := json.Marshal(answer)
+	if err != nil {
+		in.Logger.Error("channel answer not written", "cause", "encode")
+		return
+	}
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		in.Logger.Warn("channel answer not written", "cause", "write")
+		return
+	}
+	// A pipe whose server end closes first drops the answer that the client has not read yet. So the
+	// service waits for the client to close, bounded by the exchange deadline.
+	_, _ = io.Copy(io.Discard, io.LimitReader(reader, MaxLine))
+}
+
+func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
+	peer, err := conn.Peer()
+	if err != nil {
+		in.Logger.Warn("channel peer rejected", "cause", "peer_unreadable")
+		return Answer{Error: ErrorPeerRejected}
+	}
+	if err := Admit(peer, in.Rules); err != nil {
+		in.Logger.Warn("channel peer rejected", "cause", err.Error())
+		return Answer{Error: ErrorPeerRejected}
+	}
+	req, err := readRequest(reader)
+	if err != nil {
+		return Answer{Error: ErrorBadRequest}
+	}
+	switch {
+	case req.Kind == KindStatus && req.Sign == nil && req.Token == nil:
+		status := in.Handler.Status()
+		return Answer{Status: &status}
+	case req.Kind == KindSign && req.Sign != nil && req.Token == nil:
+		signature, err := in.Handler.Sign(*req.Sign)
+		if err != nil {
+			return Answer{Error: ErrorBadRequest}
+		}
+		return Answer{Signature: signature}
+	case req.Kind == KindToken && req.Token != nil && req.Sign == nil:
+		if err := in.Handler.StoreToken(peer, *req.Token); err != nil {
+			return Answer{Error: ErrorFailed}
+		}
+		return Answer{Stored: true}
+	}
+	return Answer{Error: ErrorBadRequest}
+}
+
+// ReadLine reads one line of at most MaxLine bytes, without its newline.
+func ReadLine(reader *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		chunk, err := reader.ReadSlice('\n')
+		line = append(line, chunk...)
+		if len(line) > MaxLine+1 {
+			return nil, errors.New("line passes its bound")
+		}
+		if err == nil {
+			return bytes.TrimSuffix(line, []byte("\n")), nil
+		}
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return nil, err
+		}
+	}
+}
+
+func readRequest(reader *bufio.Reader) (Request, error) {
+	line, err := ReadLine(reader)
+	if err != nil {
+		return Request{}, err
+	}
+	var req Request
+	decoder := json.NewDecoder(bytes.NewReader(line))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		return Request{}, err
+	}
+	if decoder.More() {
+		return Request{}, errors.New("more than one value on the line")
+	}
+	return req, nil
+}
+
+// ClientConn is a connection of the user part, which Dial opened after its check of the server end.
+type ClientConn interface {
+	io.ReadWriteCloser
+	SetDeadline(t time.Time) error
+}
+
+// Exchange sends one request and reads its answer.
+func Exchange(conn ClientConn, req Request) (Answer, error) {
+	if err := conn.SetDeadline(time.Now().Add(ExchangeTimeout)); err != nil {
+		return Answer{}, err
+	}
+	line, err := json.Marshal(req)
+	if err != nil {
+		return Answer{}, err
+	}
+	if _, err := conn.Write(append(line, '\n')); err != nil {
+		return Answer{}, err
+	}
+	answerLine, err := ReadLine(bufio.NewReaderSize(conn, 4096))
+	if err != nil {
+		return Answer{}, err
+	}
+	var answer Answer
+	if err := json.Unmarshal(answerLine, &answer); err != nil {
+		return Answer{}, err
+	}
+	return answer, nil
+}
