@@ -1,0 +1,6 @@
+/agentd
+/agent
+*.exe
+*.test
+*.out
+/dist/
