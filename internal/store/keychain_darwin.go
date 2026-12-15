@@ -55,6 +55,7 @@ static OSStatus item_read(const char *account, void **out, long *n, long max) {
 import "C"
 
 import (
+	"errors"
 	"fmt"
 	"unsafe"
 )
@@ -87,7 +88,7 @@ func (keychain) Read(item Item) ([]byte, error) {
 }
 
 func (k keychain) Write(item Item, secret []byte) error {
-	if err := k.Remove(item); err != nil && err != ErrNotFound {
+	if err := k.Remove(item); err != nil && !errors.Is(err, ErrNotFound) {
 		return err
 	}
 	account := C.CString(string(item))
