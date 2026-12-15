@@ -62,6 +62,8 @@ type Service struct {
 	state      string
 	attempt    int
 	retryAt    time.Time
+	// holdUntil keeps each report back until the wait that the region asked for has passed.
+	holdUntil time.Time
 }
 
 // New loads the enrollment of the laptop, if any.
@@ -118,11 +120,12 @@ func (s *Service) nextWake() (time.Time, wake) {
 func (s *Service) cycle(ctx context.Context, cause wake) {
 	s.mu.Lock()
 	enrollment := s.enrollment
-	if cause == wakeTick {
+	held := s.Now().Before(s.holdUntil)
+	if cause == wakeTick && !held {
 		s.retryAt = time.Time{}
 	}
 	s.mu.Unlock()
-	if enrollment == nil {
+	if enrollment == nil || (held && cause != wakeEnrolled) {
 		return
 	}
 	reads, err := s.Read(ctx)
@@ -151,14 +154,15 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 }
 
 func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built report.Report, key string) {
-	target, ok := region.OfToken(enrollment.DeviceToken, s.Regions)
+	sent := enrollment.DeviceToken
+	target, ok := region.OfToken(sent, s.Regions)
 	if !ok {
-		s.dropToken("token_region")
+		s.dropToken(sent, "token_region")
 		return
 	}
 	answer, err := s.Client.SendReport(ctx, region.ReportInput{
 		Region:         target,
-		DeviceToken:    enrollment.DeviceToken,
+		DeviceToken:    sent,
 		OrganizationID: enrollment.OrganizationID,
 		LaptopID:       enrollment.LaptopID,
 		Report:         built,
@@ -171,19 +175,15 @@ func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built r
 		enrollment.LastReadsKey = key
 		s.accepted(enrollment)
 	case region.Unauthenticated(err):
-		s.dropToken("unauthenticated")
+		s.dropToken(sent, "unauthenticated")
 	case region.Paused(err):
-		s.settle(channel.StatePaused, "paused")
+		s.settle(sent, channel.StatePaused, "paused")
 	case region.ClockRefused(err):
-		s.settle(channel.StateClock, "clock")
+		s.settle(sent, channel.StateClock, "clock")
 	case region.RetryAfter(err) > 0:
-		s.retry(s.Now().Add(region.RetryAfter(err)), "too_many_reports")
+		s.retry(retryInput{token: sent, wait: region.RetryAfter(err), hold: true, cause: "too_many_reports"})
 	default:
-		s.mu.Lock()
-		attempt := s.attempt
-		s.attempt++
-		s.mu.Unlock()
-		s.retry(s.Now().Add(region.Backoff(attempt)), statusCause(err))
+		s.retry(retryInput{token: sent, backoff: true, cause: statusCause(err)})
 	}
 }
 
@@ -195,10 +195,22 @@ func statusCause(err error) string {
 	return "network"
 }
 
+// current tells whether the token of an answer is still the stored one. An answer to a report that
+// raced a new enrollment never touches the new token. The caller holds the lock.
+func (s *Service) current(token string) bool {
+	return s.enrollment != nil && s.enrollment.DeviceToken == token
+}
+
+func (s *Service) clearRetry() {
+	s.attempt = 0
+	s.retryAt = time.Time{}
+	s.holdUntil = time.Time{}
+}
+
 func (s *Service) accepted(e store.Enrollment) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.enrollment == nil || s.enrollment.DeviceToken != e.DeviceToken {
+	if !s.current(e.DeviceToken) {
 		return
 	}
 	if err := s.Store.SaveEnrollment(e); err != nil {
@@ -206,41 +218,65 @@ func (s *Service) accepted(e store.Enrollment) {
 	}
 	s.enrollment = &e
 	s.state = channel.StateReporting
-	s.attempt = 0
-	s.retryAt = time.Time{}
+	s.clearRetry()
 	s.Logger.Info("report accepted", "interval_hours", e.IntervalHours)
 }
 
 // dropToken forgets a device token that the region no longer takes, so the person signs in again.
-func (s *Service) dropToken(cause string) {
+func (s *Service) dropToken(token, cause string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.current(token) {
+		return
+	}
 	if err := s.Store.DropEnrollment(); err != nil {
 		s.Logger.Error("device token not removed", "cause", "store")
 	}
 	s.enrollment = nil
 	s.state = channel.StateNeedsSignIn
-	s.attempt = 0
-	s.retryAt = time.Time{}
+	s.clearRetry()
 	s.Logger.Warn("device token dropped", "cause", cause)
 }
 
 // settle keeps the token and tries again at the next tick.
-func (s *Service) settle(state, cause string) {
+func (s *Service) settle(token, state, cause string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.current(token) {
+		return
+	}
 	s.state = state
-	s.attempt = 0
-	s.retryAt = time.Time{}
+	s.clearRetry()
 	s.Logger.Warn("report refused", "cause", cause)
 }
 
-func (s *Service) retry(at time.Time, cause string) {
+type retryInput struct {
+	token string
+	// wait is the wait that the region asked for. With backoff, the wait comes from the attempt.
+	wait    time.Duration
+	backoff bool
+	// hold keeps the ticks back too, until the wait has passed.
+	hold  bool
+	cause string
+}
+
+func (s *Service) retry(in retryInput) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if !s.current(in.token) {
+		return
+	}
+	wait := in.wait
+	if in.backoff {
+		wait = region.Backoff(s.attempt)
+		s.attempt++
+	}
 	s.state = channel.StateOffline
-	s.retryAt = at
-	s.Logger.Warn("report failed", "cause", cause, "retry_in_seconds", int(at.Sub(s.Now()).Seconds()))
+	s.retryAt = s.Now().Add(wait)
+	if in.hold {
+		s.holdUntil = s.retryAt
+	}
+	s.Logger.Warn("report failed", "cause", in.cause, "retry_in_seconds", int(wait.Seconds()))
 }
 
 func clampInterval(hours int) int {
@@ -315,8 +351,7 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 	if err == nil {
 		s.enrollment = &e
 		s.state = channel.StateReporting
-		s.attempt = 0
-		s.retryAt = time.Time{}
+		s.clearRetry()
 	}
 	s.mu.Unlock()
 	if err != nil {

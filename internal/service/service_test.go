@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -241,7 +242,7 @@ func itoa(n int) string {
 func TestRevokedTokenIsDropped(t *testing.T) {
 	w := newWorld(t)
 	w.enroll(t)
-	w.region.answer(401, `{"code":"unauthenticated"}`)
+	w.region.answer(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeEnrolled)
 	if w.service.Status().State != channel.StateNeedsSignIn {
 		t.Errorf("state %s after a 401", w.service.Status().State)
@@ -264,12 +265,12 @@ func TestOtherRefusalsKeepTheToken(t *testing.T) {
 		state  string
 		retry  bool
 	}{
-		{403, `{"code":"denied"}`, nil, channel.StatePaused, false},
-		{404, `{"code":"not_found"}`, nil, channel.StatePaused, false},
-		{409, `{"code":"refused","reason":"clock"}`, nil, channel.StateClock, false},
-		{429, `{"code":"too_many_reports"}`, map[string]string{"Retry-After": "300"}, channel.StateOffline, true},
-		{500, `{"code":"internal"}`, nil, channel.StateOffline, true},
-		{400, `{"code":"invalid_input"}`, nil, channel.StateOffline, true},
+		{403, `{"error":{"code":"denied","requestId":"r"}}`, nil, channel.StatePaused, false},
+		{404, `{"error":{"code":"not_found","requestId":"r"}}`, nil, channel.StatePaused, false},
+		{409, `{"error":{"code":"refused","requestId":"r","reason":"clock"}}`, nil, channel.StateClock, false},
+		{429, `{"error":{"code":"too_many_reports","requestId":"r"}}`, map[string]string{"Retry-After": "300"}, channel.StateOffline, true},
+		{500, `{"error":{"code":"internal","requestId":"r"}}`, nil, channel.StateOffline, true},
+		{400, `{"error":{"code":"invalid_input","requestId":"r"}}`, nil, channel.StateOffline, true},
 	}
 	for _, c := range cases {
 		w := newWorld(t)
@@ -383,6 +384,111 @@ func TestStoreTokenRefusesBadInput(t *testing.T) {
 		}
 		if saved, _ := store.New(w.vault).Enrollment(); saved != nil {
 			t.Errorf("%s: a token is in the store", name)
+		}
+	}
+}
+
+// A 401 for a report that raced a new enrollment never drops the new token.
+func TestAnswerOfAnOldTokenKeepsTheNewOne(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	enrollment := *w.service.enrollment
+	built, err := report.Build(report.BuildInput{ReadAt: w.now, AgentVersion: report.AgentVersion, Reads: w.reads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newToken := "us.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkj"
+	if err := w.service.StoreToken(console, channel.TokenRequest{
+		DeviceToken: newToken, OrganizationID: orgID, OrganizationName: "Example", LaptopID: laptopID, LaptopName: "Mac", IntervalHours: 24,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{401, 403, 500} {
+		w.region.answer(status, `{"error":{"code":"x","requestId":"r"}}`)
+		w.service.send(context.Background(), enrollment, built, "key")
+		saved, _ := store.New(w.vault).Enrollment()
+		if saved == nil || saved.DeviceToken != newToken || w.service.Status().State != channel.StateReporting {
+			t.Errorf("%d for the old token changed the new enrollment: %+v %s", status, saved, w.service.Status().State)
+		}
+	}
+}
+
+// No report goes out before the wait of a 429 has passed, even at a tick.
+func TestTooManyReportsHoldsTheTicks(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.header = map[string]string{"Retry-After": "1800"}
+	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+	w.now = w.now.Add(10 * time.Minute)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 1 {
+		t.Fatalf("%d reports inside the wait of a 429", w.region.count())
+	}
+	if next, cause := w.service.nextWake(); cause != wakeRetry || !next.Equal(w.now.Add(20*time.Minute)) {
+		t.Errorf("the tick dropped the retry: %v %v", next, cause)
+	}
+	w.now = w.now.Add(20 * time.Minute)
+	w.service.cycle(context.Background(), wakeRetry)
+	if w.region.count() != 2 || w.service.Status().State != channel.StateReporting {
+		t.Errorf("no report after the wait: %d %s", w.region.count(), w.service.Status().State)
+	}
+}
+
+func TestBackoffGrowsAndResets(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.answer(500, `{"error":{"code":"internal","requestId":"r"}}`)
+	for want := 1; want <= 3; want++ {
+		w.service.cycle(context.Background(), wakeRetry)
+		if w.service.attempt != want {
+			t.Fatalf("attempt %d, want %d", w.service.attempt, want)
+		}
+	}
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+	w.service.cycle(context.Background(), wakeRetry)
+	if w.service.attempt != 0 || !w.service.retryAt.IsZero() {
+		t.Error("a success kept the backoff")
+	}
+}
+
+// Run reports at once when a token arrives, without waiting for the tick.
+func TestRunReportsAtOnceAfterTheToken(t *testing.T) {
+	w := newWorld(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.service.Run(ctx) }()
+	w.enroll(t)
+	deadline := time.Now().Add(5 * time.Second)
+	for w.region.count() == 0 && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if w.region.count() != 1 {
+		t.Errorf("%d reports after the token, want 1 at once", w.region.count())
+	}
+}
+
+// No answer of the real service holds the device token or the private key.
+func TestNoAnswerHoldsTheTokenOrTheKey(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	signature, err := w.service.Sign(channel.SignRequest{OrganizationID: orgID, SessionHash: strings.Repeat("0", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := w.service.Status()
+	text, _ := json.Marshal([]channel.Answer{{Status: &status}, {Signature: signature}, {Stored: true}})
+	secrets := []string{token[3:], base64.RawURLEncoding.EncodeToString(w.service.Identity.PrivateKey.Seed()),
+		base64.StdEncoding.EncodeToString(w.service.Identity.PrivateKey.Seed())}
+	for _, secret := range secrets {
+		if strings.Contains(string(text), secret) {
+			t.Errorf("an answer holds a secret: %s", text)
 		}
 	}
 }
