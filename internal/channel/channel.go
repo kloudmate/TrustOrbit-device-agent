@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"sync"
 	"time"
 )
@@ -212,8 +213,10 @@ func serveConn(conn Conn, in ServeInput) {
 		return
 	}
 	// A pipe whose server end closes first drops the answer that the client has not read yet. So the
-	// service waits for the client to close, bounded by the exchange deadline.
-	_, _ = io.Copy(io.Discard, io.LimitReader(reader, MaxLine))
+	// service waits for the client to close, bounded by the exchange deadline and by one line.
+	if _, err := io.Copy(io.Discard, io.LimitReader(reader, MaxLine)); err != nil && !errors.Is(err, os.ErrDeadlineExceeded) {
+		in.Logger.Warn("channel connection closed", "cause", "drain")
+	}
 }
 
 // answerOf reads the request before the peer check, so neither end waits on a full pipe. The peer

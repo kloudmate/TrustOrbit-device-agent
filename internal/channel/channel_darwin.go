@@ -1,7 +1,7 @@
 package channel
 
 /*
-#cgo LDFLAGS: -framework Security -framework CoreFoundation -lbsm
+#cgo LDFLAGS: -framework Security -framework CoreFoundation
 #include <stdlib.h>
 #include <stdint.h>
 #include <sys/socket.h>
@@ -34,10 +34,15 @@ static int audit_path(audit_token_t *tok, char *buf, uint32_t n) {
 static OSStatus check_code(audit_token_t *tok, const char *req, int *runtime) {
 	*runtime = 0;
 	CFDataRef data = CFDataCreate(NULL, (const UInt8 *)tok, sizeof(*tok));
+	if (data == NULL) return errSecAllocate;
 	const void *keys[] = { kSecGuestAttributeAudit };
 	const void *vals[] = { data };
 	CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1,
 		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (attrs == NULL) {
+		CFRelease(data);
+		return errSecAllocate;
+	}
 	SecCodeRef code = NULL;
 	OSStatus st = SecCodeCopyGuestWithAttributes(NULL, attrs, kSecCSDefaultFlags, &code);
 	CFRelease(attrs);
@@ -45,6 +50,10 @@ static OSStatus check_code(audit_token_t *tok, const char *req, int *runtime) {
 	if (st != errSecSuccess) return st;
 
 	CFStringRef text = CFStringCreateWithCString(NULL, req, kCFStringEncodingUTF8);
+	if (text == NULL) {
+		CFRelease(code);
+		return errSecAllocate;
+	}
 	SecRequirementRef r = NULL;
 	st = SecRequirementCreateWithString(text, kSecCSDefaultFlags, &r);
 	CFRelease(text);
