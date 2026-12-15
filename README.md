@@ -51,12 +51,19 @@ The agent is written in Go. The `toolchain` line in `go.mod` pins the Go version
 
 ```sh
 go vet ./...
+staticcheck ./...
 go test ./...
 go build ./cmd/agentd ./cmd/agent
 ```
 
+Use `staticcheck` at the version that `.github/workflows/ci.yml` pins.
+
 Test builds are not signed. Release installers are signed: with an Apple Developer ID and notarized on macOS, and with a code signing certificate on Windows.
+
+## Report a security fault
+
+See [SECURITY.md](SECURITY.md).
 
 ## License
 
-Apache License 2.0. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
