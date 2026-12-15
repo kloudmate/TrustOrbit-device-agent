@@ -156,15 +156,21 @@ func TestOfToken(t *testing.T) {
 }
 
 func TestSendReportRefusesBadIDs(t *testing.T) {
-	_, err := NewClient().SendReport(context.Background(), ReportInput{
-		Region:         Region{Name: "us", APIOrigin: "https://api.example.test"},
-		DeviceToken:    token,
-		OrganizationID: "org_../../admin",
-		LaptopID:       laptopID,
-		Report:         testReport(t),
-	})
-	if err == nil {
-		t.Error("an organization ID off its pattern built a path")
+	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("an ID off its pattern reached the region")
+	}))
+	defer server.Close()
+	for _, ids := range [][2]string{{"org_../../admin", laptopID}, {orgID, "itm_x/../../y"}} {
+		_, err := NewClient().SendReport(context.Background(), ReportInput{
+			Region:         Region{Name: "us", APIOrigin: server.URL},
+			DeviceToken:    token,
+			OrganizationID: ids[0],
+			LaptopID:       ids[1],
+			Report:         testReport(t),
+		})
+		if err == nil {
+			t.Errorf("IDs %v built a path", ids)
+		}
 	}
 }
 

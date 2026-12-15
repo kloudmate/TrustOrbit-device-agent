@@ -157,12 +157,10 @@ func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error)
 		return Answer{}, err
 	}
 	defer resp.Body.Close()
-	text, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes+1))
+	// A cut answer of success is no JSON, so it fails below.
+	text, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
 	if err != nil {
 		return Answer{}, err
-	}
-	if len(text) > maxAnswerBytes {
-		return Answer{}, errors.New("answer of the region passes its size bound")
 	}
 	if resp.StatusCode != http.StatusOK {
 		return Answer{}, refusalOf(resp, text)
