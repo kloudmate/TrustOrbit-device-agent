@@ -8,7 +8,12 @@ package store
 static CFMutableDictionaryRef item_query(const char *account) {
 	CFMutableDictionaryRef q = CFDictionaryCreateMutable(NULL, 0,
 		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (q == NULL) return NULL;
 	CFStringRef a = CFStringCreateWithCString(NULL, account, kCFStringEncodingUTF8);
+	if (a == NULL) {
+		CFRelease(q);
+		return NULL;
+	}
 	CFDictionarySetValue(q, kSecClass, kSecClassGenericPassword);
 	CFDictionarySetValue(q, kSecAttrService, CFSTR("com.kloudmate.trustorbit.agent"));
 	CFDictionarySetValue(q, kSecAttrAccount, a);
@@ -18,16 +23,36 @@ static CFMutableDictionaryRef item_query(const char *account) {
 
 static OSStatus item_delete(const char *account) {
 	CFMutableDictionaryRef q = item_query(account);
+	if (q == NULL) return errSecAllocate;
 	OSStatus st = SecItemDelete(q);
 	CFRelease(q);
 	return st;
 }
 
-static OSStatus item_add(const char *account, const void *secret, long n) {
+// item_write updates the item in place, and adds it only when it does not exist yet, so no write
+// ever leaves the store without the item.
+static OSStatus item_write(const char *account, const void *secret, long n) {
 	CFMutableDictionaryRef q = item_query(account);
+	if (q == NULL) return errSecAllocate;
 	CFDataRef data = CFDataCreate(NULL, secret, n);
-	CFDictionarySetValue(q, kSecValueData, data);
-	OSStatus st = SecItemAdd(q, NULL);
+	if (data == NULL) {
+		CFRelease(q);
+		return errSecAllocate;
+	}
+	CFMutableDictionaryRef change = CFDictionaryCreateMutable(NULL, 0,
+		&kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (change == NULL) {
+		CFRelease(data);
+		CFRelease(q);
+		return errSecAllocate;
+	}
+	CFDictionarySetValue(change, kSecValueData, data);
+	OSStatus st = SecItemUpdate(q, change);
+	if (st == errSecItemNotFound) {
+		CFDictionarySetValue(q, kSecValueData, data);
+		st = SecItemAdd(q, NULL);
+	}
+	CFRelease(change);
 	CFRelease(data);
 	CFRelease(q);
 	return st;
@@ -35,6 +60,7 @@ static OSStatus item_add(const char *account, const void *secret, long n) {
 
 static OSStatus item_read(const char *account, void **out, long *n, long max) {
 	CFMutableDictionaryRef q = item_query(account);
+	if (q == NULL) return errSecAllocate;
 	CFDictionarySetValue(q, kSecReturnData, kCFBooleanTrue);
 	CFDictionarySetValue(q, kSecMatchLimit, kSecMatchLimitOne);
 	CFTypeRef result = NULL;
@@ -47,6 +73,10 @@ static OSStatus item_read(const char *account, void **out, long *n, long max) {
 	}
 	*n = CFDataGetLength(result);
 	*out = malloc(*n > 0 ? *n : 1);
+	if (*out == NULL) {
+		CFRelease(result);
+		return errSecAllocate;
+	}
 	CFDataGetBytes(result, CFRangeMake(0, *n), *out);
 	CFRelease(result);
 	return st;
@@ -55,7 +85,6 @@ static OSStatus item_read(const char *account, void **out, long *n, long max) {
 import "C"
 
 import (
-	"errors"
 	"fmt"
 	"unsafe"
 )
@@ -87,18 +116,15 @@ func (keychain) Read(item Item) ([]byte, error) {
 	return nil, fmt.Errorf("keychain read: OSStatus %d", int32(st))
 }
 
-func (k keychain) Write(item Item, secret []byte) error {
-	if err := k.Remove(item); err != nil && !errors.Is(err, ErrNotFound) {
-		return err
-	}
+func (keychain) Write(item Item, secret []byte) error {
 	account := C.CString(string(item))
 	defer C.free(unsafe.Pointer(account))
 	var data unsafe.Pointer
 	if len(secret) > 0 {
 		data = unsafe.Pointer(&secret[0])
 	}
-	if st := C.item_add(account, data, C.long(len(secret))); st != C.errSecSuccess {
-		return fmt.Errorf("keychain add: OSStatus %d", int32(st))
+	if st := C.item_write(account, data, C.long(len(secret))); st != C.errSecSuccess {
+		return fmt.Errorf("keychain write: OSStatus %d", int32(st))
 	}
 	return nil
 }

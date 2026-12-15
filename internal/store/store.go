@@ -126,7 +126,10 @@ func (s *Store) load(item Item, into any) (bool, error) {
 	case errors.Is(err, ErrNotFound):
 		return false, nil
 	case errors.Is(err, ErrUnreadable):
-		return false, s.remove(item)
+		// The item counts as none even when the system refuses to remove it, so the service still
+		// starts. The next write of that item then fails, and the caller logs it.
+		_ = s.remove(item)
+		return false, nil
 	case err != nil:
 		return false, err
 	}
