@@ -81,21 +81,21 @@ func TestRefusals(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 		}
 	}
-	_, err := send(t, answerWith(401, `{"code":"unauthenticated"}`, nil))
+	_, err := send(t, answerWith(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`, nil))
 	if !Unauthenticated(err) || Paused(err) {
 		t.Errorf("401: %v", err)
 	}
 	for _, status := range []int{403, 404} {
-		_, err = send(t, answerWith(status, `{"code":"denied"}`, nil))
+		_, err = send(t, answerWith(status, `{"error":{"code":"denied","requestId":"r"}}`, nil))
 		if !Paused(err) || Unauthenticated(err) {
 			t.Errorf("%d: %v", status, err)
 		}
 	}
-	_, err = send(t, answerWith(409, `{"code":"refused","reason":"clock"}`, nil))
+	_, err = send(t, answerWith(409, `{"error":{"code":"refused","requestId":"r","reason":"clock"}}`, nil))
 	if !ClockRefused(err) {
 		t.Errorf("clock: %v", err)
 	}
-	_, err = send(t, answerWith(429, `{"code":"too_many_reports"}`, map[string]string{"Retry-After": "120"}))
+	_, err = send(t, answerWith(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`, map[string]string{"Retry-After": "120"}))
 	if RetryAfter(err) != 2*time.Minute {
 		t.Errorf("429: retry after %v", RetryAfter(err))
 	}

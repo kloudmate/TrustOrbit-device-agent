@@ -184,14 +184,16 @@ func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error)
 
 func refusalOf(resp *http.Response, text []byte) *Refusal {
 	var body struct {
-		Code   string `json:"code"`
-		Reason string `json:"reason"`
+		Error struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		} `json:"error"`
 	}
 	// The code and the reason only name the refusal. A body that is not JSON leaves them empty.
 	if json.Unmarshal(text, &body) != nil {
-		body.Code, body.Reason = "", ""
+		body.Error.Code, body.Error.Reason = "", ""
 	}
-	r := &Refusal{Status: resp.StatusCode, Code: shortCode(body.Code), Reason: shortCode(body.Reason)}
+	r := &Refusal{Status: resp.StatusCode, Code: shortCode(body.Error.Code), Reason: shortCode(body.Error.Reason)}
 	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
 		r.RetryAfter = min(time.Duration(seconds)*time.Second, maxRetryAfter)
 	}
