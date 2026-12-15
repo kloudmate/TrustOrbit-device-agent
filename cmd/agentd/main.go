@@ -47,8 +47,11 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return errors.New("device key not loaded")
 	}
-	uuid, uuidErr := read.PlatformUUID(ctx)
-	deviceID, err := read.DeviceID(read.DeviceIDInput{UUID: uuid, UUIDErr: uuidErr, FallbackPath: read.FallbackIDPath})
+	uuid, err := read.PlatformUUID(ctx)
+	if err != nil {
+		return errors.New("hardware UUID not read")
+	}
+	deviceID, err := read.DeviceID(read.DeviceIDInput{UUID: uuid, FallbackPath: read.FallbackIDPath})
 	if err != nil {
 		return errors.New("device ID not read")
 	}
@@ -81,13 +84,24 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 			Logger:   logger,
 		})
 	}()
+	ran := make(chan error, 1)
+	go func() { ran <- s.Run(ctx) }()
 	logger.Info("service started", "signed_in", s.Status().State != channel.StateNeedsSignIn)
-	runErr := s.Run(ctx)
-	cancel()
-	if err := <-served; err != nil {
-		return errors.New("local channel failed")
+	// A dead channel stops the whole process, so the service manager starts it again and a person
+	// can still sign in.
+	select {
+	case err := <-served:
+		cancel()
+		<-ran
+		if err != nil {
+			return errors.New("local channel failed")
+		}
+		return nil
+	case err := <-ran:
+		cancel()
+		<-served
+		return err
 	}
-	return runErr
 }
 
 var nameCharacters = regexp.MustCompile(`[^\p{L}\p{N} '.()-]`)

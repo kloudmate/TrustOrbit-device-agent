@@ -14,7 +14,11 @@ func TestIORegUUID(t *testing.T) {
 	if err != nil || uuid != "4A1B2C3D-5E6F-4A7B-8C9D-0E1F2A3B4C5D" {
 		t.Errorf("uuid %q, %v", uuid, err)
 	}
-	if _, err := ioregUUID([]byte(`{ "model" = <"Mac"> }`)); err == nil {
-		t.Error("an answer without a UUID gave one")
+	if uuid, err := ioregUUID([]byte(`+-o Mac  <class IOPlatformExpertDevice, id 0x1>
+    { "model" = <"Mac"> }`)); uuid != "" || err != nil {
+		t.Errorf("a device without a UUID gave %q %v, want none", uuid, err)
+	}
+	if _, err := ioregUUID([]byte(``)); err == nil {
+		t.Error("an empty answer passed")
 	}
 }

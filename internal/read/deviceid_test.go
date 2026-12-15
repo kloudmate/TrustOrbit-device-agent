@@ -63,11 +63,6 @@ func TestPlaceholderAndClonedUUIDs(t *testing.T) {
 			t.Errorf("uuid %q: fallback file %v %v", uuid, info, err)
 		}
 	}
-	path := filepath.Join(t.TempDir(), "device-id")
-	failed, err := DeviceID(DeviceIDInput{UUID: realUUID, UUIDErr: errors.New("ioreg failed"), FallbackPath: path})
-	if err != nil || failed == hashIDOf(realUUID) {
-		t.Errorf("a failed UUID read used its value: %s %v", failed, err)
-	}
 }
 
 func TestBrokenFallbackFileFails(t *testing.T) {
@@ -78,9 +73,4 @@ func TestBrokenFallbackFileFails(t *testing.T) {
 	if _, err := DeviceID(DeviceIDInput{UUID: "", FallbackPath: path}); err == nil {
 		t.Error("a broken fallback file gave an ID")
 	}
-}
-
-func hashIDOf(uuid string) string {
-	id, _ := DeviceID(DeviceIDInput{UUID: uuid})
-	return id
 }

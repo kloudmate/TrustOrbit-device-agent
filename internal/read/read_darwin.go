@@ -17,9 +17,12 @@ const FallbackIDPath = "/Library/Application Support/TrustOrbit/device-id"
 
 const commandTimeout = 10 * time.Second
 
+var ioregDevicePattern = regexp.MustCompile(`<class IOPlatformExpertDevice\b`)
+
 var ioregUUIDPattern = regexp.MustCompile(`"IOPlatformUUID" = "([0-9A-Fa-f-]{36})"`)
 
-// PlatformUUID reads IOPlatformUUID, the hardware UUID of the Mac.
+// PlatformUUID reads IOPlatformUUID, the hardware UUID of the Mac. It gives an empty UUID when
+// the Mac holds none, and an error when ioreg fails.
 func PlatformUUID(ctx context.Context) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
@@ -31,9 +34,12 @@ func PlatformUUID(ctx context.Context) (string, error) {
 }
 
 func ioregUUID(out []byte) (string, error) {
+	if !ioregDevicePattern.Match(out) {
+		return "", errors.New("ioreg gave no platform device")
+	}
 	m := ioregUUIDPattern.FindSubmatch(out)
 	if m == nil {
-		return "", errors.New("ioreg gave no IOPlatformUUID")
+		return "", nil
 	}
 	return string(m[1]), nil
 }

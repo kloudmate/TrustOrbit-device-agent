@@ -19,9 +19,9 @@ const deviceIDPrefix = "trustorbit-device:v1:"
 var uuidPattern = regexp.MustCompile(`^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$`)
 
 type DeviceIDInput struct {
-	// UUID is the hardware UUID of the laptop, or the error of its read.
-	UUID    string
-	UUIDErr error
+	// UUID is the hardware UUID of the laptop, empty when the system holds none. A failed read
+	// never reaches here: the service stops, so one failed read never gives the laptop a second ID.
+	UUID string
 	// FallbackPath keeps the random ID of a laptop whose UUID is a placeholder. The uninstall
 	// leaves it, so a reinstall keeps the ID.
 	FallbackPath string
@@ -30,10 +30,10 @@ type DeviceIDInput struct {
 
 // DeviceID gives the ID of the laptop: a SHA-256 of a fixed prefix and the hardware UUID, so a
 // reinstall keeps the laptop and the raw UUID never leaves it. A missing or placeholder UUID gets
-// 32 random bytes, drawn once and kept, so cloned machines get IDs of their own.
+// 32 random bytes, drawn once and kept, so machines with a shared placeholder get IDs of their own.
 func DeviceID(in DeviceIDInput) (string, error) {
 	uuid := strings.ToUpper(strings.TrimSpace(in.UUID))
-	if in.UUIDErr == nil && uuidPattern.MatchString(uuid) && !placeholderUUID(uuid) {
+	if uuidPattern.MatchString(uuid) && !placeholderUUID(uuid) {
 		return hashID(uuid), nil
 	}
 	seed, err := fallbackSeed(in.FallbackPath, in.Random)
