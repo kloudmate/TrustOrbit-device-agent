@@ -61,6 +61,6 @@ If only one system is at hand, run there and say in the PR which system did not 
 
 ## Git
 
-- Work on a branch and open a PR into `main`. Never push to `main` directly, and never force-push.
+- Work on a branch and open a PR into `develop`. Never push to `develop` directly, and never force-push.
 - One commit for one logical change. Commit messages use the imperative mood and say what changed.
 - Never add AI attribution: no `Co-Authored-By` lines, no "Generated with" lines, no tool names in commits, PRs or code.
