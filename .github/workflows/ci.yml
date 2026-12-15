@@ -26,6 +26,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
       - run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2 # 2026.2.2
       - run: go vet ./...
       - run: staticcheck ./...

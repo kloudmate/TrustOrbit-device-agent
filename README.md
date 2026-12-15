@@ -56,7 +56,11 @@ go test ./...
 go build ./cmd/agentd ./cmd/agent
 ```
 
-Use `staticcheck` at the version that `.github/workflows/ci.yml` pins.
+Use `staticcheck` at the version that `.github/workflows/ci.yml` pins:
+
+```sh
+go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+```
 
 Test builds are not signed. Release installers are signed: with an Apple Developer ID and notarized on macOS, and with a code signing certificate on Windows.
 

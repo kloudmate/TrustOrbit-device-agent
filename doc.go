@@ -1,3 +1,2 @@
-// Package deviceagent is the root of the TrustOrbit device agent. The service
-// and the user part live under cmd/, and their packages under internal/.
+// Package deviceagent is the root package of the TrustOrbit device agent module.
 package deviceagent
