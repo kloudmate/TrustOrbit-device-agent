@@ -216,7 +216,10 @@ func serveConn(conn Conn, in ServeInput) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(reader, MaxLine))
 }
 
+// answerOf reads the request before the peer check, so neither end waits on a full pipe. The peer
+// check still comes before any use of the request.
 func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
+	req, readErr := readRequest(reader)
 	peer, err := conn.Peer()
 	if err != nil {
 		in.Logger.Warn("channel peer rejected", "cause", "peer_unreadable")
@@ -226,8 +229,7 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 		in.Logger.Warn("channel peer rejected", "cause", err.Error())
 		return Answer{Error: ErrorPeerRejected}
 	}
-	req, err := readRequest(reader)
-	if err != nil {
+	if readErr != nil {
 		return Answer{Error: ErrorBadRequest}
 	}
 	switch {
