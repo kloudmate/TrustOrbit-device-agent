@@ -32,6 +32,7 @@ Each rule holds in every change. A test proves each one.
 ## Engineering rules
 
 - Go at the version that `toolchain` in `go.mod` pins.
+- `staticcheck` at the version that `.github/workflows/ci.yml` pins.
 - Libraries: the standard library, `golang.org/x/sys`, `fyne.io/systray`, cgo with `Security.framework` and `libproc` on macOS, and `github.com/go-ole/go-ole` for WMI on Windows. No other library without the lead's approval in the PR.
 - Code for one system goes in files named `_darwin.go` or `_windows.go`. Shared code has no build tag.
 - Name things after the domain: laptop, person, device token, report, published list, service, user part, region.
