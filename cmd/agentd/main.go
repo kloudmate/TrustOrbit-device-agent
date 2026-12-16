@@ -23,6 +23,8 @@ import (
 
 func main() {
 	logger := slog.New(newLogHandler())
+	// The Windows channel logs the holder of a taken pipe name through the default logger.
+	slog.SetDefault(logger)
 	if err := runService(func(ctx context.Context) error { return serve(ctx, logger) }); err != nil {
 		logger.Error("service stopped", "cause", err.Error())
 		os.Exit(1)
