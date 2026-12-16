@@ -1,6 +1,6 @@
-//go:build darwin || windows
-
-package main
+// Package logs writes the log lines of both parts of the agent to the log of the system: the
+// unified log on macOS and the Application event log on Windows.
+package logs
 
 import (
 	"context"
@@ -44,3 +44,11 @@ func (h *lineHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
 func (h *lineHandler) WithGroup(string) slog.Handler {
 	return h
 }
+
+// Part names the part of the agent that writes a line.
+type Part string
+
+const (
+	Service  Part = "service"
+	UserPart Part = "user"
+)

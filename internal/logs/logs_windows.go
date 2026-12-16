@@ -1,4 +1,4 @@
-package main
+package logs
 
 import (
 	"fmt"
@@ -11,10 +11,13 @@ import (
 // eventID is the one event ID of the agent. The text of each line says what happened.
 const eventID = 1
 
-// newLogHandler logs to the Application event log under the source of the service. The installer
-// registers the source. Without the event log the lines go to standard error.
-func newLogHandler() slog.Handler {
-	log, err := eventlog.Open(serviceName)
+// eventSource is the event log source that the installer registers, the name of the service.
+const eventSource = "TrustOrbitAgent"
+
+// New logs to the Application event log under the source of the agent. Both parts share the
+// source. Without the event log the lines go to standard error.
+func New(Part) slog.Handler {
+	log, err := eventlog.Open(eventSource)
 	if err != nil {
 		return &lineHandler{write: func(_ slog.Level, line string) { fmt.Fprintln(os.Stderr, line) }}
 	}
