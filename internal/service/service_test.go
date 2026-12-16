@@ -10,10 +10,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
-	"reflect"
 	"testing"
 	"time"
 
@@ -128,11 +128,11 @@ func newWorld(t *testing.T) *world {
 	}
 	identity.TickSecond = 600
 	w.service, err = New(Input{
-		Store:       st,
-		Identity:    identity,
-		DeviceID:    deviceID,
-		Regions:     []region.Region{{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"}},
-		Client:      region.NewClient(),
+		Store:    st,
+		Identity: identity,
+		DeviceID: deviceID,
+		Regions:  []region.Region{{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"}},
+		Client:   region.NewClient(),
 		Read: func(_ context.Context, in read.Input) (read.Output, error) {
 			w.inputs = append(w.inputs, in)
 			return read.Output{Reads: w.reads, Person: w.person}, nil
