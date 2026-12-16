@@ -119,14 +119,36 @@ func formatUUID(b []byte, littleEndian bool) string {
 	return fmt.Sprintf("%X-%X-%X-%X-%X", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
 }
 
-// Read reads the values of the published list. A value that this build does not read stays null,
-// so it goes on notRead.
-func Read(_ context.Context) (report.Reads, error) {
+// Read reads the values of the published list. A value that cannot be read stays null, so it goes
+// on notRead. Only a failed read of the system fails the whole read.
+func Read(ctx context.Context) (report.Reads, error) {
 	osValue, err := readOS()
 	if err != nil {
 		return report.Reads{}, err
 	}
-	return report.Reads{OS: osValue}, nil
+	reads, _ := readValues(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}}, personInput{})
+	reads.OS = osValue
+	return reads, nil
+}
+
+// systemView holds the sources of the reads, so tests run over recorded answers.
+type systemView struct {
+	registry registryView
+	wmi      wmiView
+}
+
+// readValues reads each value of the published list but the system, and gives the values of the
+// person to keep.
+func readValues(ctx context.Context, sys systemView, in personInput) (report.Reads, personValues) {
+	settings := readSettings(sys.registry, in)
+	diskEncryption, antivirus := readWMI(ctx, sys.wmi)
+	return report.Reads{
+		DiskEncryption:  diskEncryption,
+		ScreenLock:      settings.screenLock,
+		AutoUpdates:     settings.autoUpdates,
+		Antivirus:       antivirus,
+		PasswordManager: settings.passwordManager,
+	}, settings.person
 }
 
 // versionValues are the values of HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion that make
