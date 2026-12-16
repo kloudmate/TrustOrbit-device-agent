@@ -245,7 +245,7 @@ func TestServeOverPipe(t *testing.T) {
 }
 
 // A process that holds the pipe name does not stop the service: it logs the holder by PID and
-// file name, tries again, and serves once the name is free (limit 23).
+// file name, tries again, and serves once the name is free.
 func TestHeldPipeName(t *testing.T) {
 	saved := pipeRetry
 	pipeRetry = 50 * time.Millisecond

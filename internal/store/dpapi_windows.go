@@ -23,7 +23,7 @@ const (
 
 // Open opens the store of the service, DPAPI as LocalSystem in %ProgramData%\TrustOrbit\agent. It
 // fails unless the service runs as LocalSystem, and unless SYSTEM owns each folder of the store
-// with a protected ACL that gives no other account a write (limit 24). The service then stops.
+// with a protected ACL that gives no other account a write. The service then stops.
 func Open() (*Store, error) {
 	account, err := processAccount()
 	if err != nil {
@@ -105,7 +105,7 @@ const writeRights = windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA | windows
 	fileDeleteChild | windows.FILE_WRITE_ATTRIBUTES | windows.DELETE | windows.WRITE_DAC |
 	windows.WRITE_OWNER | windows.GENERIC_ALL | windows.GENERIC_WRITE
 
-// checkFolderSecurity holds the rule of limit 24: owner SYSTEM, a protected ACL, and no allow
+// checkFolderSecurity holds the rule of the store folder: owner SYSTEM, a protected ACL, and no allow
 // entry that gives write to an account other than SYSTEM and Administrators.
 func checkFolderSecurity(sd *windows.SECURITY_DESCRIPTOR) error {
 	owner, _, err := sd.Owner()

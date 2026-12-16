@@ -61,7 +61,7 @@ func InstalledRules() Rules {
 	return Rules{UserPartPath: path}
 }
 
-// pipeSecurity is the descriptor of the pipe (limit 14). The owner is named, because objects that
+// pipeSecurity is the descriptor of the pipe. The owner is named, because objects that
 // LocalSystem makes get Administrators as owner by default, and the user part trusts only the
 // owner SYSTEM. Network logons are denied. Administrators and interactive users get the client
 // mask only, so neither can add an instance to the pipe.
@@ -82,8 +82,7 @@ type pipeInput struct {
 }
 
 // Listen serves the pipe of the service. A name that another process holds does not fail it: the
-// listener tries again each minute and logs the holder, while the service keeps reporting
-// (limit 23).
+// listener tries again each minute and logs the holder, while the service keeps reporting.
 func Listen() (Listener, error) {
 	return listenPipe(pipeInput{
 		Name:    PipeName,
@@ -372,7 +371,7 @@ func (c *pipeConn) Close() error {
 }
 
 // serverConn is a connection that the service accepted. Once Peer opens the client process, the
-// handle keeps its PID from reuse until the connection closes (limit 9).
+// handle keeps its PID from reuse until the connection closes.
 type serverConn struct {
 	pipeConn
 	in   pipeInput
@@ -551,7 +550,7 @@ type cryptProviderCert struct {
 
 // trustedSigner verifies the Authenticode signature of the file against the trusted roots of the
 // machine, and reads its signer from the state of that same verify, not from a second parse of
-// the file (limit 15). It fetches nothing from the network: the agent calls only its region.
+// the file. It fetches nothing from the network: the agent calls only its region.
 func trustedSigner(path string) (string, string, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
@@ -601,7 +600,7 @@ func certName(cert *windows.CertContext, flags uint32) string {
 }
 
 // Dial connects the user part to the service. It trusts the server end only when SYSTEM owns the
-// pipe (D384): without administrator or restore rights no process can name SYSTEM as owner. The
+// pipe: without administrator or restore rights no process can name SYSTEM as owner. The
 // user part opens the pipe at Identification level, so a server that is not the service cannot act
 // as the person.
 func Dial() (ClientConn, error) {
