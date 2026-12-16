@@ -177,7 +177,11 @@ func (tp *testPage) do(t *testing.T, r request) (*http.Response, string) {
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		req.Header.Set("Origin", "http://"+tp.host)
 		req.Header.Set("Sec-Fetch-Site", "same-origin")
-		if r.origin != "" {
+		switch r.origin {
+		case "":
+		case "-":
+			req.Header.Del("Origin")
+		default:
 			req.Header.Set("Origin", r.origin)
 		}
 		if r.site != "" {
@@ -234,6 +238,8 @@ func TestLocalPageRefusals(t *testing.T) {
 		"a POST of another Origin": {method: http.MethodPost, path: tp.path + "code", origin: "https://attacker.example.test", form: url.Values{"email": {"a@example.test"}}},
 		"a POST of another site":   {method: http.MethodPost, path: tp.path + "code", site: "cross-site", form: url.Values{"email": {"a@example.test"}}},
 		"a POST with no site":      {method: http.MethodPost, path: tp.path + "code", site: "none", form: url.Values{"email": {"a@example.test"}}},
+		"a POST of Origin null":    {method: http.MethodPost, path: tp.path + "code", origin: "null", form: url.Values{"email": {"a@example.test"}}},
+		"a POST with no Origin":    {method: http.MethodPost, path: tp.path + "code", origin: "-", form: url.Values{"email": {"a@example.test"}}},
 		"another path":             {method: http.MethodGet, path: "/"},
 		"a guessed path":           {method: http.MethodGet, path: "/" + strings.Repeat("A", 43) + "/"},
 		"a callback with no flow":  {method: http.MethodGet, path: "/callback?code=c&state=s"},
@@ -250,15 +256,21 @@ func TestLocalPageRefusals(t *testing.T) {
 	if csp := resp.Header.Get("Content-Security-Policy"); csp != "default-src 'self'; frame-ancestors 'none'" {
 		t.Errorf("Content-Security-Policy %q", csp)
 	}
-	if resp.Header.Get("Referrer-Policy") != "no-referrer" || resp.Header.Get("Cache-Control") != "no-store" {
+	if resp.Header.Get("Referrer-Policy") != "same-origin" || resp.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("headers %v", resp.Header)
 	}
 	if strings.Contains(page, "https://") {
 		t.Error("the page loads an outside resource")
 	}
 	tp.advance(Lifetime)
-	if resp, _ := tp.do(t, request{method: http.MethodGet, path: tp.path}); resp.StatusCode != http.StatusGone {
-		t.Errorf("after 15 minutes the page answered %d", resp.StatusCode)
+	for name, r := range map[string]request{
+		"a GET":      {method: http.MethodGet, path: tp.path},
+		"a POST":     {method: http.MethodPost, path: tp.path + "code", form: url.Values{"email": {"a@example.test"}}},
+		"a callback": {method: http.MethodGet, path: "/callback?code=c&state=s"},
+	} {
+		if resp, _ := tp.do(t, r); resp.StatusCode != http.StatusGone {
+			t.Errorf("after 15 minutes %s answered %d", name, resp.StatusCode)
+		}
 	}
 }
 
@@ -312,6 +324,14 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 	tp.ServeHTTP(after, req)
 	if after.Code != http.StatusGone {
 		t.Errorf("after its end the page answered %d", after.Code)
+	}
+	afterPost := httptest.NewRecorder()
+	post := httptest.NewRequest(http.MethodPost, "http://"+tp.host+tp.path+"enroll", strings.NewReader("name=x"))
+	post.Header.Set("Origin", "http://"+tp.host)
+	post.Header.Set("Sec-Fetch-Site", "same-origin")
+	tp.ServeHTTP(afterPost, post)
+	if afterPost.Code != http.StatusGone || len(tp.region.enrolls) != 2 {
+		t.Errorf("a POST after the end answered %d", afterPost.Code)
 	}
 }
 

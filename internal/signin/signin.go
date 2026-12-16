@@ -179,8 +179,9 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "no-store")
-	// The one-time path never goes to the provider in a Referer.
-	h.Set("Referrer-Policy", "no-referrer")
+	// The one-time path never goes to the provider in a Referer. A policy of no-referrer would make
+	// the browser send Origin null on the form posts, which the page refuses.
+	h.Set("Referrer-Policy", "same-origin")
 	switch {
 	case p.over():
 		http.Error(w, "This sign-in page has ended.", http.StatusGone)
