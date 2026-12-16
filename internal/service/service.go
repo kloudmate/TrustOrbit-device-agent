@@ -40,6 +40,8 @@ const (
 	wakeTick wake = iota
 	wakeRetry
 	wakeEnrolled
+	// wakeSession follows a new session lock. It reports only what a tick would report.
+	wakeSession
 )
 
 type Input struct {
@@ -57,7 +59,8 @@ type Input struct {
 
 type Service struct {
 	Input
-	enrolled chan struct{}
+	enrolled       chan struct{}
+	sessionChanged chan struct{}
 
 	mu         sync.Mutex
 	enrollment *store.Enrollment
@@ -74,7 +77,7 @@ func New(in Input) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{Input: in, enrolled: make(chan struct{}, 1), enrollment: enrollment}
+	s := &Service{Input: in, enrolled: make(chan struct{}, 1), sessionChanged: make(chan struct{}, 1), enrollment: enrollment}
 	s.state = channel.StateNeedsSignIn
 	if enrollment != nil {
 		s.state = channel.StateReporting
@@ -94,6 +97,9 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-s.enrolled:
 			timer.Stop()
 			cause = wakeEnrolled
+		case <-s.sessionChanged:
+			timer.Stop()
+			cause = wakeSession
 		case <-timer.C:
 		}
 		s.cycle(ctx, cause)
@@ -156,7 +162,7 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 		return
 	}
 	interval := time.Duration(clampInterval(e.IntervalHours)) * time.Hour
-	due := cause != wakeTick || key != e.LastReadsKey ||
+	due := (cause != wakeTick && cause != wakeSession) || key != e.LastReadsKey ||
 		e.LastReportAt.IsZero() || now.Sub(e.LastReportAt) >= interval-intervalMargin
 	if !due {
 		return
@@ -399,7 +405,7 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 
 // KeepSessionLock keeps the screen lock that the user part read in its session, only for the
 // person who signed the laptop in. A value from the session of another account never reaches the
-// report. The value waits for the next tick, which reports it when it changed the lock.
+// report. A new value wakes the service, which reports when it changed the reads.
 func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) error {
 	if !lock.Valid() {
 		return errors.New("session lock off its bounds")
@@ -421,6 +427,10 @@ func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) erro
 		return err
 	}
 	s.enrollment = &kept
+	select {
+	case s.sessionChanged <- struct{}{}:
+	default:
+	}
 	return nil
 }
 

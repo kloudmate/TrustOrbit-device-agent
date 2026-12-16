@@ -614,3 +614,37 @@ func TestSessionLockDuringAReport(t *testing.T) {
 		t.Errorf("stored %+v", saved)
 	}
 }
+
+// A new session lock wakes the service, which reports only when the reads changed.
+func TestNewSessionLockWakesTheService(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	on := true
+	if err := w.service.KeepSessionLock(console, read.SessionLock{AskForPassword: &on}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.service.sessionChanged:
+	default:
+		t.Fatal("a new session lock did not wake the service")
+	}
+	w.service.cycle(context.Background(), wakeSession)
+	if w.region.count() != 1 {
+		t.Fatalf("%d reports with unchanged reads, want 1", w.region.count())
+	}
+	minutes := 5
+	w.reads.ScreenLock = &report.ScreenLock{On: true, Minutes: &minutes}
+	w.service.cycle(context.Background(), wakeSession)
+	if w.region.count() != 2 {
+		t.Fatalf("%d reports after a changed lock, want 2", w.region.count())
+	}
+	if err := w.service.KeepSessionLock(console, read.SessionLock{AskForPassword: &on}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.service.sessionChanged:
+		t.Error("the same session lock woke the service again")
+	default:
+	}
+}
