@@ -1,0 +1,370 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "reportedAt": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+    },
+    "agentVersion": {
+      "type": "string",
+      "pattern": "^\\d{1,4}\\.\\d{1,4}\\.\\d{1,4}$"
+    },
+    "os": {
+      "type": "object",
+      "properties": {
+        "family": {
+          "type": "string",
+          "enum": ["macos", "windows"]
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "build": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "arch": {
+          "type": "string",
+          "enum": ["arm64", "x64"]
+        },
+        "edition": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["family", "version", "build", "arch", "edition"],
+      "additionalProperties": false
+    },
+    "diskEncryption": {
+      "type": ["boolean", "null"]
+    },
+    "screenLock": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "boolean"
+            },
+            "minutes": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 1440
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["on", "minutes"],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "autoUpdates": {
+      "type": ["boolean", "null"]
+    },
+    "antivirus": {
+      "type": ["boolean", "null"]
+    },
+    "passwordManager": {
+      "type": ["boolean", "null"]
+    },
+    "notRead": {
+      "maxItems": 6,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "diskEncryption",
+          "screenLock",
+          "autoUpdates",
+          "antivirus",
+          "passwordManager",
+          "os.edition"
+        ]
+      },
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "reportedAt",
+    "agentVersion",
+    "os",
+    "diskEncryption",
+    "screenLock",
+    "autoUpdates",
+    "antivirus",
+    "passwordManager",
+    "notRead"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "diskEncryption": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "notRead": {
+            "contains": {
+              "const": "diskEncryption"
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "notRead": {
+            "not": {
+              "contains": {
+                "const": "diskEncryption"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "screenLock": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "notRead": {
+            "contains": {
+              "const": "screenLock"
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "notRead": {
+            "not": {
+              "contains": {
+                "const": "screenLock"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "autoUpdates": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "notRead": {
+            "contains": {
+              "const": "autoUpdates"
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "notRead": {
+            "not": {
+              "contains": {
+                "const": "autoUpdates"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "antivirus": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "notRead": {
+            "contains": {
+              "const": "antivirus"
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "notRead": {
+            "not": {
+              "contains": {
+                "const": "antivirus"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "passwordManager": {
+            "type": "null"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "notRead": {
+            "contains": {
+              "const": "passwordManager"
+            }
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "notRead": {
+            "not": {
+              "contains": {
+                "const": "passwordManager"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "os": {
+            "properties": {
+              "family": {
+                "const": "macos"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "allOf": [
+          {
+            "properties": {
+              "os": {
+                "properties": {
+                  "edition": {
+                    "type": "null"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "properties": {
+              "notRead": {
+                "not": {
+                  "contains": {
+                    "const": "os.edition"
+                  }
+                }
+              }
+            }
+          }
+        ]
+      },
+      "else": {
+        "if": {
+          "properties": {
+            "os": {
+              "properties": {
+                "edition": {
+                  "type": "null"
+                }
+              }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "notRead": {
+              "contains": {
+                "const": "os.edition"
+              }
+            }
+          }
+        },
+        "else": {
+          "properties": {
+            "notRead": {
+              "not": {
+                "contains": {
+                  "const": "os.edition"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "screenLock": {
+            "type": "object",
+            "properties": {
+              "on": {
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "screenLock": {
+            "properties": {
+              "minutes": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

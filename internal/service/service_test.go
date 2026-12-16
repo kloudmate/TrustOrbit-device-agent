@@ -1,0 +1,494 @@
+package service
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/channel"
+	"github.com/kloudmate/trustorbit-device-agent/internal/region"
+	"github.com/kloudmate/trustorbit-device-agent/internal/report"
+	"github.com/kloudmate/trustorbit-device-agent/internal/store"
+)
+
+const (
+	orgID    = "org_2a3b4c5d6e7f8g"
+	laptopID = "itm_2a3b4c5d6e7f8h"
+	token    = "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+	deviceID = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+)
+
+type memVault struct {
+	mu    sync.Mutex
+	items map[store.Item][]byte
+}
+
+func (v *memVault) Read(item store.Item) ([]byte, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	secret, ok := v.items[item]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return secret, nil
+}
+
+func (v *memVault) Write(item store.Item, secret []byte) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.items[item] = secret
+	return nil
+}
+
+func (v *memVault) Remove(item store.Item) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, ok := v.items[item]; !ok {
+		return store.ErrNotFound
+	}
+	delete(v.items, item)
+	return nil
+}
+
+// stubRegion answers each report with the status and body that the test sets.
+type stubRegion struct {
+	mu      sync.Mutex
+	reports []map[string]any
+	status  int
+	body    string
+	header  map[string]string
+}
+
+func (r *stubRegion) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var fields map[string]any
+	text, _ := io.ReadAll(req.Body)
+	_ = json.Unmarshal(text, &fields)
+	r.reports = append(r.reports, fields)
+	for k, v := range r.header {
+		w.Header().Set(k, v)
+	}
+	w.WriteHeader(r.status)
+	_, _ = w.Write([]byte(r.body))
+}
+
+func (r *stubRegion) answer(status int, body string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.status, r.body = status, body
+}
+
+func (r *stubRegion) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.reports)
+}
+
+type world struct {
+	service *Service
+	vault   *memVault
+	region  *stubRegion
+	now     time.Time
+	reads   report.Reads
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	w := &world{
+		vault:  &memVault{items: map[store.Item][]byte{}},
+		region: &stubRegion{status: 200, body: `{"intervalHours":24,"latestVersion":"0.1.0"}`},
+		now:    time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC),
+		reads: report.Reads{
+			OS:             report.OS{Family: report.MacOS, Version: "14.5", Build: "23F79", Arch: report.ARM64},
+			DiskEncryption: new(bool),
+		},
+	}
+	server := httptest.NewServer(w.region)
+	t.Cleanup(server.Close)
+	st := store.New(w.vault)
+	identity, err := st.Identity(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.TickSecond = 600
+	w.service, err = New(Input{
+		Store:       st,
+		Identity:    identity,
+		DeviceID:    deviceID,
+		Regions:     []region.Region{{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"}},
+		Client:      region.NewClient(),
+		Read:        func(context.Context) (report.Reads, error) { return w.reads, nil },
+		Now:         func() time.Time { return w.now },
+		DefaultName: "Anna's MacBook",
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+var console = channel.Peer{Account: "501", ConsoleAccount: "501", Path: "/user/part"}
+
+func (w *world) enroll(t *testing.T) {
+	t.Helper()
+	err := w.service.StoreToken(console, channel.TokenRequest{
+		DeviceToken:      token,
+		OrganizationID:   orgID,
+		OrganizationName: "Example",
+		LaptopID:         laptopID,
+		LaptopName:       "Anna's MacBook",
+		IntervalHours:    24,
+		LatestVersion:    "0.1.0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The service sends nothing before the first sign-in, at any tick or retry.
+func TestNothingBeforeTheFirstSignIn(t *testing.T) {
+	w := newWorld(t)
+	for _, cause := range []wake{wakeTick, wakeRetry, wakeTick} {
+		w.service.cycle(context.Background(), cause)
+		w.now = w.now.Add(time.Hour)
+	}
+	if w.region.count() != 0 {
+		t.Errorf("%d reports before the first sign-in", w.region.count())
+	}
+	if w.service.Status().State != channel.StateNeedsSignIn {
+		t.Errorf("state %s", w.service.Status().State)
+	}
+}
+
+func TestReportsAtOnceAfterTheToken(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	select {
+	case <-w.service.enrolled:
+	default:
+		t.Fatal("storing the token did not wake the service")
+	}
+	w.service.cycle(context.Background(), wakeEnrolled)
+	if w.region.count() != 1 {
+		t.Fatalf("%d reports after the enrollment, want 1", w.region.count())
+	}
+	saved, err := store.New(w.vault).Enrollment()
+	if err != nil || saved == nil || saved.LocalAccount != "501" || saved.LastReportAt != w.now {
+		t.Errorf("stored enrollment %+v %v", saved, err)
+	}
+	if got := w.region.reports[0]; got["schemaVersion"] != float64(1) || got["deviceToken"] != nil {
+		t.Errorf("report %v", got)
+	}
+}
+
+func TestReportsOnChangeOrAtTheInterval(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.now = w.now.Add(time.Hour)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 1 {
+		t.Fatalf("an unchanged read reported before the interval")
+	}
+	w.reads.DiskEncryption = nil
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 2 {
+		t.Fatalf("a changed read did not report")
+	}
+	w.now = w.now.Add(24*time.Hour - 6*time.Minute)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 2 {
+		t.Fatalf("reported before the interval minus 5 minutes")
+	}
+	w.now = w.now.Add(time.Minute)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 3 {
+		t.Fatalf("no report at the interval minus 5 minutes")
+	}
+}
+
+func TestIntervalStaysInTheBuiltInRange(t *testing.T) {
+	for answer, want := range map[int]int{0: 1, -5: 1, 6: 6, 48: 24, 1 << 30: 24} {
+		w := newWorld(t)
+		w.region.answer(200, `{"intervalHours":`+itoa(answer)+`,"latestVersion":"0.1.0"}`)
+		w.enroll(t)
+		w.service.cycle(context.Background(), wakeEnrolled)
+		saved, _ := store.New(w.vault).Enrollment()
+		if saved == nil || saved.IntervalHours != want {
+			t.Errorf("answer %d kept %+v, want %d hours", answer, saved, want)
+		}
+	}
+}
+
+func itoa(n int) string {
+	text, _ := json.Marshal(n)
+	return string(text)
+}
+
+// After its token is revoked, the agent asks the person to sign in again.
+func TestRevokedTokenIsDropped(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.answer(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	if w.service.Status().State != channel.StateNeedsSignIn {
+		t.Errorf("state %s after a 401", w.service.Status().State)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved != nil {
+		t.Error("the revoked token stayed in the store")
+	}
+	w.now = w.now.Add(25 * time.Hour)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 1 {
+		t.Errorf("%d reports after the revoke, want none after the first", w.region.count())
+	}
+}
+
+func TestOtherRefusalsKeepTheToken(t *testing.T) {
+	cases := []struct {
+		status int
+		body   string
+		header map[string]string
+		state  string
+		retry  bool
+	}{
+		{403, `{"error":{"code":"denied","requestId":"r"}}`, nil, channel.StatePaused, false},
+		{404, `{"error":{"code":"not_found","requestId":"r"}}`, nil, channel.StatePaused, false},
+		{409, `{"error":{"code":"refused","requestId":"r","reason":"clock"}}`, nil, channel.StateClock, false},
+		{429, `{"error":{"code":"too_many_reports","requestId":"r"}}`, map[string]string{"Retry-After": "300"}, channel.StateOffline, true},
+		{500, `{"error":{"code":"internal","requestId":"r"}}`, nil, channel.StateOffline, true},
+		{400, `{"error":{"code":"invalid_input","requestId":"r"}}`, nil, channel.StateOffline, true},
+	}
+	for _, c := range cases {
+		w := newWorld(t)
+		w.enroll(t)
+		w.region.answer(c.status, c.body)
+		w.region.header = c.header
+		w.service.cycle(context.Background(), wakeEnrolled)
+		if got := w.service.Status().State; got != c.state {
+			t.Errorf("%d: state %s, want %s", c.status, got, c.state)
+		}
+		if saved, _ := store.New(w.vault).Enrollment(); saved == nil {
+			t.Errorf("%d: the token was dropped", c.status)
+		}
+		next, cause := w.service.nextWake()
+		if (cause == wakeRetry) != c.retry {
+			t.Errorf("%d: next wake %v at %v", c.status, cause, next)
+		}
+		if c.status == 429 && !next.Equal(w.now.Add(5*time.Minute)) {
+			t.Errorf("429: retry at %v, want after Retry-After", next)
+		}
+	}
+}
+
+func TestNextWake(t *testing.T) {
+	w := newWorld(t)
+	w.now = time.Date(2026, 12, 15, 10, 9, 0, 0, time.UTC)
+	if next, cause := w.service.nextWake(); cause != wakeTick || !next.Equal(time.Date(2026, 12, 15, 10, 10, 0, 0, time.UTC)) {
+		t.Errorf("next wake %v %v", next, cause)
+	}
+	w.now = time.Date(2026, 12, 15, 10, 10, 0, 0, time.UTC)
+	if next, _ := w.service.nextWake(); !next.Equal(time.Date(2026, 12, 15, 11, 10, 0, 0, time.UTC)) {
+		t.Errorf("next wake at the tick itself %v", next)
+	}
+	w.service.retryAt = w.now.Add(2 * time.Hour)
+	if _, cause := w.service.nextWake(); cause != wakeTick {
+		t.Error("a retry after the next tick came first")
+	}
+	w.service.retryAt = w.now.Add(time.Minute)
+	if next, cause := w.service.nextWake(); cause != wakeRetry || !next.Equal(w.service.retryAt) {
+		t.Error("an earlier retry did not come first")
+	}
+}
+
+// The service signs only the enrollment text, which it builds with its own device ID.
+func TestSignOnlyTheEnrollmentText(t *testing.T) {
+	w := newWorld(t)
+	hash := strings.Repeat("ab", 32)
+	signature, err := w.service.Sign(channel.SignRequest{OrganizationID: orgID, SessionHash: hash})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(signature)
+	if err != nil || len(raw) != ed25519.SignatureSize {
+		t.Fatalf("signature %q %v", signature, err)
+	}
+	public := w.service.Identity.PrivateKey.Public().(ed25519.PublicKey)
+	text := "trustorbit-enroll:v1:" + orgID + ":" + deviceID + ":" + hash
+	if !ed25519.Verify(public, []byte(text), raw) {
+		t.Error("the signature is not of the enrollment text")
+	}
+	for name, req := range map[string]channel.SignRequest{
+		"text in the organization": {OrganizationID: orgID + ":x", SessionHash: hash},
+		"text in the hash":         {OrganizationID: orgID, SessionHash: hash + ":other"},
+		"upper-case hash":          {OrganizationID: orgID, SessionHash: strings.ToUpper(hash)},
+		"empty":                    {},
+	} {
+		if _, err := w.service.Sign(req); err == nil {
+			t.Errorf("%s: signed", name)
+		}
+	}
+}
+
+func TestStatus(t *testing.T) {
+	w := newWorld(t)
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"9.0.0"}`)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	status := w.service.Status()
+	if !status.UpdateAvailable || status.LatestVersion != "9.0.0" || status.State != channel.StateReporting {
+		t.Errorf("status %+v", status)
+	}
+	if status.DeviceID != deviceID || status.LaptopName != "Anna's MacBook" || status.LastReportAt != "2026-12-15T10:00:00Z" {
+		t.Errorf("status %+v", status)
+	}
+	key, err := base64.RawURLEncoding.DecodeString(status.PublicKey)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		t.Errorf("public key %q", status.PublicKey)
+	}
+	text, _ := json.Marshal(status)
+	if strings.Contains(string(text), token[3:]) {
+		t.Error("status holds the device token")
+	}
+}
+
+func TestStoreTokenRefusesBadInput(t *testing.T) {
+	good := channel.TokenRequest{DeviceToken: token, OrganizationID: orgID, OrganizationName: "Example", LaptopID: laptopID, LaptopName: "Mac", IntervalHours: 24}
+	cases := map[string]func(*channel.TokenRequest){
+		"token of another region":    func(r *channel.TokenRequest) { r.DeviceToken = "eu" + token[2:] },
+		"short token":                func(r *channel.TokenRequest) { r.DeviceToken = "us.short" },
+		"organization off pattern":   func(r *channel.TokenRequest) { r.OrganizationID = "../x" },
+		"laptop off pattern":         func(r *channel.TokenRequest) { r.LaptopID = "itm_0" },
+		"long laptop name":           func(r *channel.TokenRequest) { r.LaptopName = strings.Repeat("a", 65) },
+		"latest version off pattern": func(r *channel.TokenRequest) { r.LatestVersion = "rm -rf" },
+	}
+	for name, change := range cases {
+		w := newWorld(t)
+		req := good
+		change(&req)
+		if err := w.service.StoreToken(console, req); err == nil {
+			t.Errorf("%s: stored", name)
+		}
+		if saved, _ := store.New(w.vault).Enrollment(); saved != nil {
+			t.Errorf("%s: a token is in the store", name)
+		}
+	}
+}
+
+// A 401 for a report that raced a new enrollment never drops the new token.
+func TestAnswerOfAnOldTokenKeepsTheNewOne(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	enrollment := *w.service.enrollment
+	built, err := report.Build(report.BuildInput{ReadAt: w.now, AgentVersion: report.AgentVersion, Reads: w.reads})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newToken := "us.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkj"
+	if err := w.service.StoreToken(console, channel.TokenRequest{
+		DeviceToken: newToken, OrganizationID: orgID, OrganizationName: "Example", LaptopID: laptopID, LaptopName: "Mac", IntervalHours: 24,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []int{401, 403, 500} {
+		w.region.answer(status, `{"error":{"code":"x","requestId":"r"}}`)
+		w.service.send(context.Background(), enrollment, built, "key")
+		saved, _ := store.New(w.vault).Enrollment()
+		if saved == nil || saved.DeviceToken != newToken || w.service.Status().State != channel.StateReporting {
+			t.Errorf("%d for the old token changed the new enrollment: %+v %s", status, saved, w.service.Status().State)
+		}
+	}
+}
+
+// No report goes out before the wait of a 429 has passed, even at a tick.
+func TestTooManyReportsHoldsTheTicks(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.header = map[string]string{"Retry-After": "1800"}
+	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+	w.now = w.now.Add(10 * time.Minute)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 1 {
+		t.Fatalf("%d reports inside the wait of a 429", w.region.count())
+	}
+	if next, cause := w.service.nextWake(); cause != wakeRetry || !next.Equal(w.now.Add(20*time.Minute)) {
+		t.Errorf("the tick dropped the retry: %v %v", next, cause)
+	}
+	w.now = w.now.Add(20 * time.Minute)
+	w.service.cycle(context.Background(), wakeRetry)
+	if w.region.count() != 2 || w.service.Status().State != channel.StateReporting {
+		t.Errorf("no report after the wait: %d %s", w.region.count(), w.service.Status().State)
+	}
+}
+
+func TestBackoffGrowsAndResets(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.answer(500, `{"error":{"code":"internal","requestId":"r"}}`)
+	for want := 1; want <= 3; want++ {
+		w.service.cycle(context.Background(), wakeRetry)
+		if w.service.attempt != want {
+			t.Fatalf("attempt %d, want %d", w.service.attempt, want)
+		}
+	}
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+	w.service.cycle(context.Background(), wakeRetry)
+	if w.service.attempt != 0 || !w.service.retryAt.IsZero() {
+		t.Error("a success kept the backoff")
+	}
+}
+
+// Run reports at once when a token arrives, without waiting for the tick.
+func TestRunReportsAtOnceAfterTheToken(t *testing.T) {
+	w := newWorld(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.service.Run(ctx) }()
+	w.enroll(t)
+	deadline := time.Now().Add(5 * time.Second)
+	for w.region.count() == 0 && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if w.region.count() != 1 {
+		t.Errorf("%d reports after the token, want 1 at once", w.region.count())
+	}
+}
+
+// No answer of the real service holds the device token or the private key.
+func TestNoAnswerHoldsTheTokenOrTheKey(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	signature, err := w.service.Sign(channel.SignRequest{OrganizationID: orgID, SessionHash: strings.Repeat("0", 64)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := w.service.Status()
+	text, _ := json.Marshal([]channel.Answer{{Status: &status}, {Signature: signature}, {Stored: true}})
+	secrets := []string{token[3:], base64.RawURLEncoding.EncodeToString(w.service.Identity.PrivateKey.Seed()),
+		base64.StdEncoding.EncodeToString(w.service.Identity.PrivateKey.Seed())}
+	for _, secret := range secrets {
+		if strings.Contains(string(text), secret) {
+			t.Errorf("an answer holds a secret: %s", text)
+		}
+	}
+}

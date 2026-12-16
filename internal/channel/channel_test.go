@@ -1,0 +1,284 @@
+package channel
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func TestAdmitMac(t *testing.T) {
+	r := Rules{UserPartPath: "/Applications/TrustOrbit Agent.app/Contents/MacOS/agent"}
+	good := Peer{Account: "501", ConsoleAccount: "501", Path: r.UserPartPath}
+	with := func(change func(*Peer)) Peer { p := good; change(&p); return p }
+	cases := map[string]struct {
+		peer Peer
+		want bool
+	}{
+		"user part of the console user":       {good, true},
+		"bad signature":                       {with(func(p *Peer) { p.SignatureErr = errors.New("OSStatus -67050") }), false},
+		"no hardened runtime":                 {with(func(p *Peer) { p.SignatureErr = errors.New("no hardened runtime") }), false},
+		"another executable":                  {with(func(p *Peer) { p.Path = "/usr/bin/nc" }), false},
+		"a genuine copy at another path":      {with(func(p *Peer) { p.Path = "/Users/a/agent" }), false},
+		"unreadable image path":               {with(func(p *Peer) { p.Path = "" }), false},
+		"background user of fast switching":   {with(func(p *Peer) { p.Account = "502" }), false},
+		"ssh session while nobody at console": {with(func(p *Peer) { p.ConsoleAccount = "" }), false},
+		"root while nobody at console":        {with(func(p *Peer) { p.Account, p.ConsoleAccount = "0", "" }), false},
+		"no account while nobody at console":  {with(func(p *Peer) { p.Account, p.ConsoleAccount = "", "" }), false},
+	}
+	for name, c := range cases {
+		if got := Admit(c.peer, r) == nil; got != c.want {
+			t.Errorf("%s: admitted %v, want %v", name, got, c.want)
+		}
+	}
+	if Admit(good, Rules{}) == nil {
+		t.Error("an empty rule admitted a peer")
+	}
+}
+
+func TestAdmitWindows(t *testing.T) {
+	r := Rules{UserPartPath: `C:\Program Files\TrustOrbit\agent.exe`}
+	const anna, ben = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"
+	good := Peer{Account: anna, ConsoleAccount: anna, Path: r.UserPartPath, Session: 1, ConsoleSession: 1}
+	with := func(change func(*Peer)) Peer { p := good; change(&p); return p }
+	cases := map[string]struct {
+		peer Peer
+		want bool
+	}{
+		"user part of the console user":                {good, true},
+		"unsigned or another signer":                   {with(func(p *Peer) { p.SignatureErr = errors.New("TRUST_E_NOSIGNATURE") }), false},
+		"powershell on the pipe":                       {with(func(p *Peer) { p.Path = `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe` }), false},
+		"image path that cannot be read":               {with(func(p *Peer) { p.Path = "" }), false},
+		"background session of fast user switching":    {with(func(p *Peer) { p.Account, p.Session = ben, 2 }), false},
+		"same person in a remote desktop session":      {with(func(p *Peer) { p.Session = 3 }), false},
+		"runas another account in the console session": {with(func(p *Peer) { p.Account = ben }), false},
+		"sign-in screen, nobody at the console":        {with(func(p *Peer) { p.ConsoleAccount = "" }), false},
+	}
+	for name, c := range cases {
+		if got := Admit(c.peer, r) == nil; got != c.want {
+			t.Errorf("%s: admitted %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+const secretToken = "us.SECRETSECRETSECRETSECRETSECRETSECRETSECRE"
+
+type fakeConn struct {
+	net.Conn
+	peer Peer
+}
+
+func (c *fakeConn) Peer() (Peer, error) { return c.peer, nil }
+
+type fakeListener struct {
+	conns  chan Conn
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newFakeListener() *fakeListener {
+	return &fakeListener{conns: make(chan Conn), closed: make(chan struct{})}
+}
+
+func (l *fakeListener) Accept() (Conn, error) {
+	select {
+	case c := <-l.conns:
+		return c, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l *fakeListener) Close() error {
+	l.once.Do(func() { close(l.closed) })
+	return nil
+}
+
+// dial gives the client end of a new connection with the peer facts that the server reads.
+func (l *fakeListener) dial(peer Peer) net.Conn {
+	server, client := net.Pipe()
+	l.conns <- &fakeConn{Conn: server, peer: peer}
+	return client
+}
+
+type fakeHandler struct {
+	mu     sync.Mutex
+	stored []TokenRequest
+	signed []SignRequest
+	block  chan struct{}
+}
+
+func (h *fakeHandler) Status() Status {
+	if h.block != nil {
+		<-h.block
+	}
+	return Status{State: StateReporting, DeviceID: strings.Repeat("a", 64), PublicKey: "pk"}
+}
+
+func (h *fakeHandler) Sign(req SignRequest) (string, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.signed = append(h.signed, req)
+	return "signature", nil
+}
+
+func (h *fakeHandler) StoreToken(_ Peer, req TokenRequest) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.stored = append(h.stored, req)
+	return nil
+}
+
+var admitted = Peer{Account: "501", ConsoleAccount: "501", Path: "/user/part"}
+
+func startServer(t *testing.T, handler Handler) *fakeListener {
+	t.Helper()
+	ln := newFakeListener()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ServeInput{
+			Listener: ln,
+			Rules:    Rules{UserPartPath: "/user/part"},
+			Handler:  handler,
+			Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		})
+	}()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	})
+	return ln
+}
+
+func exchange(t *testing.T, conn net.Conn, line string) (Answer, string) {
+	t.Helper()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(conn, line+"\n"); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ReadLine(bufio.NewReader(conn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	var answer Answer
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatal(err)
+	}
+	return answer, string(raw)
+}
+
+// No channel request returns the token or the private key.
+func TestNoRequestReturnsTheTokenOrTheKey(t *testing.T) {
+	handler := &fakeHandler{}
+	ln := startServer(t, handler)
+	token, _ := json.Marshal(Request{Kind: KindToken, Token: &TokenRequest{DeviceToken: secretToken, OrganizationID: "org"}})
+	sign, _ := json.Marshal(Request{Kind: KindSign, Sign: &SignRequest{OrganizationID: "org", SessionHash: "h"}})
+	for _, line := range []string{string(token), `{"kind":"status"}`, string(sign), `{"kind":"token"}`, `{"kind":"key"}`} {
+		answer, raw := exchange(t, ln.dial(admitted), line)
+		if strings.Contains(raw, "SECRET") || strings.Contains(raw, "privateKey") || strings.Contains(raw, "deviceToken") {
+			t.Errorf("answer to %s holds a secret: %s", line, raw)
+		}
+		if line == string(token) && !answer.Stored {
+			t.Errorf("token request answered %s", raw)
+		}
+	}
+	if len(handler.stored) != 1 || handler.stored[0].DeviceToken != secretToken {
+		t.Errorf("stored %v", handler.stored)
+	}
+}
+
+func TestRejectedPeerReachesNoHandler(t *testing.T) {
+	handler := &fakeHandler{}
+	ln := startServer(t, handler)
+	other := admitted
+	other.Account = "502"
+	token, _ := json.Marshal(Request{Kind: KindToken, Token: &TokenRequest{DeviceToken: secretToken}})
+	answer, _ := exchange(t, ln.dial(other), string(token))
+	if answer.Error != ErrorPeerRejected || answer.Status != nil {
+		t.Errorf("answer to a rejected peer: %+v", answer)
+	}
+	if len(handler.stored) != 0 || len(handler.signed) != 0 {
+		t.Error("a rejected peer reached the handler")
+	}
+}
+
+func TestBadRequests(t *testing.T) {
+	ln := startServer(t, &fakeHandler{})
+	for _, line := range []string{
+		`{"kind":"status","extra":1}`,
+		`{"kind":"sign"}`,
+		`{"kind":"status","token":{"deviceToken":"x"}}`,
+		`{"kind":"status"} {"kind":"status"}`,
+		`not json`,
+		`{"kind":"status","pad":"` + strings.Repeat("x", MaxLine) + `"}`,
+	} {
+		if answer, _ := exchange(t, ln.dial(admitted), line); answer.Error != ErrorBadRequest {
+			t.Errorf("%.40s: answer %+v", line, answer)
+		}
+	}
+}
+
+// A 9th connection is closed at once, while 8 stay open.
+func TestNinthConnectionIsClosed(t *testing.T) {
+	handler := &fakeHandler{block: make(chan struct{})}
+	ln := startServer(t, handler)
+	var open []net.Conn
+	for range MaxConnections {
+		conn := ln.dial(admitted)
+		if _, err := io.WriteString(conn, `{"kind":"status"}`+"\n"); err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, conn)
+	}
+	ninth := ln.dial(admitted)
+	if err := ninth.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ninth.Read(make([]byte, 1)); !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrClosedPipe) {
+		t.Errorf("9th connection read %v, want closed", err)
+	}
+	close(handler.block)
+	for _, conn := range open {
+		answer, _ := readAnswer(t, conn)
+		if answer.Status == nil {
+			t.Errorf("an open connection got %+v", answer)
+		}
+	}
+}
+
+func readAnswer(t *testing.T, conn net.Conn) (Answer, error) {
+	t.Helper()
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := ReadLine(bufio.NewReader(conn))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	var answer Answer
+	return answer, json.Unmarshal(raw, &answer)
+}
+
+func TestExchange(t *testing.T) {
+	ln := startServer(t, &fakeHandler{})
+	conn := ln.dial(admitted)
+	defer conn.Close()
+	answer, err := Exchange(conn, Request{Kind: KindStatus})
+	if err != nil || answer.Status == nil || answer.Status.State != StateReporting {
+		t.Errorf("exchange: %+v %v", answer, err)
+	}
+}

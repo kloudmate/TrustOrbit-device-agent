@@ -1,0 +1,255 @@
+// Package region holds the built-in list of region hosts and the calls of the agent to its region.
+package region
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/report"
+)
+
+// The origins of each region. The release sets them at link time. The agent never takes a host from
+// a person, a file or the server.
+var (
+	usAPIOrigin string
+	usAppOrigin string
+)
+
+type Region struct {
+	Name string
+	// APIOrigin receives each call of the agent.
+	APIOrigin string
+	// AppOrigin goes in the Origin header of each call, as the web app of the region sends it.
+	AppOrigin string
+}
+
+// BuiltIn gives the regions of this build. A region without both origins is left out.
+func BuiltIn() []Region {
+	var regions []Region
+	for _, r := range []Region{{Name: "us", APIOrigin: usAPIOrigin, AppOrigin: usAppOrigin}} {
+		if r.APIOrigin != "" && r.AppOrigin != "" {
+			regions = append(regions, r)
+		}
+	}
+	return regions
+}
+
+var (
+	tokenPattern        = regexp.MustCompile(`^([a-z]{2,16})\.[A-Za-z0-9_-]{43}$`)
+	organizationPattern = regexp.MustCompile(`^org_[1-9A-HJ-NP-Za-km-z]{14}$`)
+	laptopPattern       = regexp.MustCompile(`^itm_[1-9A-HJ-NP-Za-km-z]{14}$`)
+)
+
+// OfToken finds the region that issued a device token, by the region name before its dot.
+func OfToken(token string, regions []Region) (Region, bool) {
+	m := tokenPattern.FindStringSubmatch(token)
+	if m == nil {
+		return Region{}, false
+	}
+	for _, r := range regions {
+		if r.Name == m[1] {
+			return r, true
+		}
+	}
+	return Region{}, false
+}
+
+func ValidOrganizationID(id string) bool { return organizationPattern.MatchString(id) }
+
+func ValidLaptopID(id string) bool { return laptopPattern.MatchString(id) }
+
+const (
+	connectTimeout = 10 * time.Second
+	tlsTimeout     = 10 * time.Second
+	callTimeout    = 30 * time.Second
+	// maxReportBytes is the body limit of the report route.
+	maxReportBytes = 4096
+	maxAnswerBytes = 16 << 10
+	maxRetryAfter  = time.Hour
+)
+
+type Client struct {
+	http *http.Client
+}
+
+func NewClient() *Client {
+	transport := &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DialContext:         (&net.Dialer{Timeout: connectTimeout}).DialContext,
+		TLSHandshakeTimeout: tlsTimeout,
+		ForceAttemptHTTP2:   true,
+		MaxIdleConns:        1,
+		IdleConnTimeout:     90 * time.Second,
+	}
+	return &Client{http: &http.Client{
+		Transport: transport,
+		Timeout:   callTimeout,
+		// A redirect could lead the device token to another host.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}
+}
+
+type ReportInput struct {
+	Region         Region
+	DeviceToken    string
+	OrganizationID string
+	LaptopID       string
+	Report         report.Report
+}
+
+// Answer is the whole answer to a report: data only, never a command.
+type Answer struct {
+	IntervalHours int
+	LatestVersion string
+}
+
+// Refusal is an answer of the region other than success.
+type Refusal struct {
+	Status     int
+	Code       string
+	Reason     string
+	RetryAfter time.Duration
+}
+
+func (r *Refusal) Error() string {
+	if r.Reason != "" {
+		return fmt.Sprintf("region answered %d %s: %s", r.Status, r.Code, r.Reason)
+	}
+	return fmt.Sprintf("region answered %d %s", r.Status, r.Code)
+}
+
+// SendReport sends one report with the device token of the laptop.
+func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error) {
+	if !ValidOrganizationID(in.OrganizationID) || !ValidLaptopID(in.LaptopID) {
+		return Answer{}, errors.New("enrollment holds an organization or laptop ID off its pattern")
+	}
+	body, err := json.Marshal(in.Report)
+	if err != nil {
+		return Answer{}, err
+	}
+	if len(body) > maxReportBytes {
+		return Answer{}, fmt.Errorf("report of %d bytes passes the limit of the region", len(body))
+	}
+	url := strings.TrimSuffix(in.Region.APIOrigin, "/") +
+		"/organizations/" + in.OrganizationID + "/laptops/" + in.LaptopID + "/reports"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return Answer{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+in.DeviceToken)
+	req.Header.Set("Origin", in.Region.AppOrigin)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "TrustOrbitAgent/"+report.AgentVersion)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return Answer{}, err
+	}
+	defer resp.Body.Close()
+	// A cut answer of success is no JSON, so it fails below.
+	text, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	if err != nil {
+		return Answer{}, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return Answer{}, refusalOf(resp, text)
+	}
+	var answer struct {
+		IntervalHours *int    `json:"intervalHours"`
+		LatestVersion *string `json:"latestVersion"`
+	}
+	if err := json.Unmarshal(text, &answer); err != nil {
+		return Answer{}, errors.New("answer of the region is not JSON")
+	}
+	if answer.IntervalHours == nil || answer.LatestVersion == nil {
+		return Answer{}, errors.New("answer of the region lacks the interval or the latest version")
+	}
+	out := Answer{IntervalHours: *answer.IntervalHours}
+	if report.ValidVersion(*answer.LatestVersion) {
+		out.LatestVersion = *answer.LatestVersion
+	}
+	return out, nil
+}
+
+func refusalOf(resp *http.Response, text []byte) *Refusal {
+	var body struct {
+		Error struct {
+			Code   string `json:"code"`
+			Reason string `json:"reason"`
+		} `json:"error"`
+	}
+	// The code and the reason only name the refusal. A body that is not JSON leaves them empty.
+	if json.Unmarshal(text, &body) != nil {
+		body.Error.Code, body.Error.Reason = "", ""
+	}
+	r := &Refusal{Status: resp.StatusCode, Code: shortCode(body.Error.Code), Reason: shortCode(body.Error.Reason)}
+	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
+		r.RetryAfter = min(time.Duration(seconds)*time.Second, maxRetryAfter)
+	}
+	return r
+}
+
+var codePattern = regexp.MustCompile(`^[a-z_]{1,64}$`)
+
+// shortCode keeps a refusal code only when it is one, so no text of the answer reaches a log.
+func shortCode(s string) string {
+	if codePattern.MatchString(s) {
+		return s
+	}
+	return ""
+}
+
+// Unauthenticated tells whether the region no longer takes the device token.
+func Unauthenticated(err error) bool {
+	var r *Refusal
+	return errors.As(err, &r) && r.Status == http.StatusUnauthorized
+}
+
+// Paused tells whether the organization of the laptop is read-only or closed. The token stays.
+func Paused(err error) bool {
+	var r *Refusal
+	return errors.As(err, &r) && (r.Status == http.StatusForbidden || r.Status == http.StatusNotFound)
+}
+
+// ClockRefused tells whether the region refused the time of the report.
+func ClockRefused(err error) bool {
+	var r *Refusal
+	return errors.As(err, &r) && r.Status == http.StatusConflict && r.Code == "refused" && r.Reason == "clock"
+}
+
+// RetryAfter gives the wait that the region asked for, or 0.
+func RetryAfter(err error) time.Duration {
+	var r *Refusal
+	if errors.As(err, &r) && r.Status == http.StatusTooManyRequests {
+		return r.RetryAfter
+	}
+	return 0
+}
+
+const (
+	firstRetry = time.Minute
+	lastRetry  = 60 * time.Minute
+)
+
+// Backoff gives the wait before retry number attempt, from 0: full jitter over a bound that starts
+// at 1 minute and doubles up to 60 minutes. The jitter spreads the retries of many laptops after
+// an outage of the region.
+func Backoff(attempt int) time.Duration {
+	bound := firstRetry
+	for i := 0; i < attempt && bound < lastRetry; i++ {
+		bound *= 2
+	}
+	bound = min(bound, lastRetry)
+	return time.Duration(rand.Int64N(int64(bound))) + time.Second
+}
