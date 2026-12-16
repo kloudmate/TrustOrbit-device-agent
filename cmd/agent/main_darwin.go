@@ -14,7 +14,7 @@ import (
 func openURL(address string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, "/usr/bin/open", "--", address).Run()
+	return exec.CommandContext(ctx, "/usr/bin/open", address).Run()
 }
 
 // readSessionLock reads the screen lock of this session, which root cannot read.

@@ -14,7 +14,6 @@ import (
 	"image/png"
 	"log/slog"
 	"os"
-	"reflect"
 	"sync"
 	"time"
 
@@ -29,14 +28,11 @@ import (
 )
 
 const (
-	// statusPoll is how often the user part asks the service for its status. A wake from sleep fires
-	// the waiting tick at once.
+	// statusPoll is how often the user part asks the service for its status.
 	statusPoll = time.Minute
 	// pageTouchWait is how long the user part waits for the first request to the page it opened,
 	// before it names a block of the loopback listener.
 	pageTouchWait = 60 * time.Second
-	// sessionLockRead is how often the user part reads the screen lock in its session.
-	sessionLockRead = 15 * time.Minute
 )
 
 func main() {
@@ -57,14 +53,16 @@ type agent struct {
 	calls  *region.Client
 	items  map[menu.ItemID]*systray.MenuItem
 
-	mu      sync.Mutex
-	status  *channel.Status
-	page    *signin.Page
-	blocked bool
+	lock lockSender
+
+	mu     sync.Mutex
+	status *channel.Status
+	page   *signin.Page
+	// starting holds the slot of the page while one starts, so two clicks start one page.
+	starting bool
+	blocked  bool
 	// offered says that this login session already opened the page by itself.
-	offered    bool
-	lockSent   *read.SessionLock
-	lockReadAt time.Time
+	offered bool
 }
 
 func (a *agent) ready() {
@@ -120,6 +118,9 @@ func (a *agent) poll(ctx context.Context) {
 	if offer {
 		a.openSignIn(ctx)
 	}
+	if err == nil && status.State == channel.StateNeedsSignIn {
+		a.lock.signedOut()
+	}
 	if err == nil && status.State != channel.StateNeedsSignIn {
 		a.sendSessionLock(ctx)
 	}
@@ -152,14 +153,25 @@ func (a *agent) refreshMenu() {
 // openSignIn opens the live page again, or starts a new one.
 func (a *agent) openSignIn(ctx context.Context) {
 	a.mu.Lock()
-	page := a.page
+	page, starting := a.page, a.starting
+	if page == nil && !starting {
+		a.starting = true
+	}
 	a.mu.Unlock()
+	if starting {
+		return
+	}
 	if page != nil {
 		if err := openURL(page.URL()); err != nil {
 			a.logger.Warn("browser not opened", "cause", "open")
 		}
 		return
 	}
+	defer func() {
+		a.mu.Lock()
+		a.starting = false
+		a.mu.Unlock()
+	}()
 	system, err := read.SystemOS()
 	if err != nil {
 		a.logger.Error("sign-in page not started", "cause", "os")
@@ -217,27 +229,18 @@ func (a *agent) watch(ctx context.Context, page *signin.Page) {
 
 // sendSessionLock hands the screen lock of this session to the service when it changed.
 func (a *agent) sendSessionLock(ctx context.Context) {
-	a.mu.Lock()
-	due := time.Since(a.lockReadAt) >= sessionLockRead
-	if due {
-		a.lockReadAt = time.Now()
-	}
-	sent := a.lockSent
-	a.mu.Unlock()
-	if !due {
+	if !a.lock.due(time.Now()) {
 		return
 	}
 	lock := readSessionLock(ctx)
-	if lock == nil || reflect.DeepEqual(lock, sent) {
+	if !a.lock.changed(lock) {
 		return
 	}
 	if err := (service{}).KeepSessionLock(*lock); err != nil {
 		a.logger.Warn("session lock not kept", "cause", "channel")
 		return
 	}
-	a.mu.Lock()
-	a.lockSent = lock
-	a.mu.Unlock()
+	a.lock.kept(lock)
 }
 
 // service holds the requests to the service. Each opens one connection, whose server end the
