@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{{t "title"}}</title>
+<link rel="stylesheet" href="{{.Path}}style.css">
+</head>
+<body>
+<main class="frame">
+<section class="card">
+{{if eq .Step "signIn"}}
+<h1>{{t "title"}}</h1>
+<p class="lead">{{t "lead"}}</p>
+{{if .Message}}<p class="error" role="alert">{{t .Message}}</p>{{end}}
+<form method="post" action="{{.Path}}code" class="stack">
+<label for="email">{{t "email"}}</label>
+<input id="email" name="email" type="email" autocomplete="email" maxlength="254" value="{{.Email}}">
+<button class="button primary" type="submit">{{t "emailCode"}}</button>
+{{range .Providers}}<button class="button" type="submit" formaction="{{$.Path}}sso" name="provider" value="{{.}}">{{t (printf "provider.%s" .)}}</button>
+{{end}}
+</form>
+{{else if eq .Step "code"}}
+<h1>{{t "title"}}</h1>
+<p class="lead">{{t "codeHelp" "email" .Email}}</p>
+{{if .Message}}<p class="error" role="alert">{{t .Message}}</p>{{end}}
+<form method="post" action="{{.Path}}verify" class="stack">
+<label for="code">{{t "code"}}</label>
+<input id="code" class="code" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus>
+<button class="button primary" type="submit">{{t "verify"}}</button>
+</form>
+<form method="post" action="{{.Path}}restart"><button class="link" type="submit">{{t "otherWay"}}</button></form>
+{{else if eq .Step "laptop"}}
+<h1>{{t "laptop"}}</h1>
+<p class="lead">{{t "laptopLead" "person" .Person "email" .PersonEmail "organization" .Organization}}</p>
+{{if .Message}}<p class="error" role="alert">{{t .Message}}</p>{{end}}
+<form method="post" action="{{.Path}}enroll" class="stack">
+<label for="name">{{t "laptopName"}}</label>
+<input id="name" name="name" maxlength="64" required value="{{.Name}}">
+<p class="help">{{t "laptopNameHelp"}}</p>
+<button class="button primary" type="submit">{{t "enroll"}}</button>
+</form>
+{{else if eq .Step "move"}}
+<h1>{{t "move"}}</h1>
+<p class="lead">{{t "moveLead"}}</p>
+{{if .Message}}<p class="error" role="alert">{{t .Message}}</p>{{end}}
+<form method="post" action="{{.Path}}enroll" class="stack">
+<input type="hidden" name="move" value="true">
+<button class="button primary" type="submit">{{t "moveConfirm"}}</button>
+</form>
+<form method="post" action="{{.Path}}restart"><button class="link" type="submit">{{t "otherWay"}}</button></form>
+{{else}}
+<h1>{{t "end"}}</h1>
+<p class="lead">{{t "endLead"}}</p>
+{{end}}
+</section>
+</main>
+</body>
+</html>

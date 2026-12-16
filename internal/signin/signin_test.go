@@ -1,0 +1,437 @@
+package signin
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/channel"
+	"github.com/kloudmate/trustorbit-device-agent/internal/region"
+	"github.com/kloudmate/trustorbit-device-agent/internal/report"
+)
+
+const (
+	orgID        = "org_2a3b4c5d6e7f8g"
+	laptopID     = "itm_2a3b4c5d6e7f8h"
+	sessionToken = "agent-session-token"
+	deviceToken  = "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+)
+
+var signedIn = region.SignIn{
+	SessionToken: sessionToken,
+	Organization: region.Organization{ID: orgID, Name: "Example"},
+	Person:       region.Person{Name: "Anna", Email: "anna@example.test"},
+}
+
+type fakeRegion struct {
+	mu        sync.Mutex
+	sso       []region.SSOStart
+	trades    []region.CodeTrade
+	enrolls   []region.EnrollInput
+	enrollErr []error
+}
+
+func (f *fakeRegion) Providers(context.Context, region.Region) ([]string, error) {
+	return []string{"google", "microsoft"}, nil
+}
+
+func (f *fakeRegion) StartSSO(_ context.Context, in region.SSOStart) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sso = append(f.sso, in)
+	return "https://accounts.example.test/auth", nil
+}
+
+func (f *fakeRegion) TradeCode(_ context.Context, in region.CodeTrade) (region.SignIn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.trades = append(f.trades, in)
+	return signedIn, nil
+}
+
+func (f *fakeRegion) RequestCode(context.Context, region.Region, string) error { return nil }
+
+func (f *fakeRegion) VerifyCode(_ context.Context, _ region.Region, email, code string) (region.SignIn, error) {
+	if email != "anna@example.test" || code != "123456" {
+		return region.SignIn{}, &region.Refusal{Status: 401, Code: "invalid_code"}
+	}
+	return signedIn, nil
+}
+
+func (f *fakeRegion) Enroll(_ context.Context, in region.EnrollInput) (region.Enrollment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.enrolls = append(f.enrolls, in)
+	if len(f.enrollErr) > 0 {
+		err := f.enrollErr[0]
+		f.enrollErr = f.enrollErr[1:]
+		return region.Enrollment{}, err
+	}
+	return region.Enrollment{LaptopID: laptopID, OrganizationID: orgID, DeviceToken: deviceToken, IntervalHours: 24, LatestVersion: "0.2.0"}, nil
+}
+
+type fakeService struct {
+	mu     sync.Mutex
+	signed []channel.SignRequest
+	stored []channel.TokenRequest
+}
+
+func (f *fakeService) Status() (channel.Status, error) {
+	return channel.Status{State: channel.StateNeedsSignIn, DeviceID: strings.Repeat("d", 64), PublicKey: "public-key", DefaultName: "Anna's MacBook"}, nil
+}
+
+func (f *fakeService) Sign(req channel.SignRequest) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.signed = append(f.signed, req)
+	return "proof", nil
+}
+
+func (f *fakeService) StoreToken(req channel.TokenRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.stored = append(f.stored, req)
+	return nil
+}
+
+type testPage struct {
+	*Page
+	region  *fakeRegion
+	service *fakeService
+	now     time.Time
+	mu      sync.Mutex
+	client  *http.Client
+}
+
+func startPage(t *testing.T) *testPage {
+	t.Helper()
+	tp := &testPage{region: &fakeRegion{}, service: &fakeService{}, now: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}
+	page, err := Start(Input{
+		Region:  region.Region{Name: "us", APIOrigin: "https://api.example.test", AppOrigin: "https://app.example.test"},
+		Calls:   tp.region,
+		Service: tp.service,
+		OS:      report.OS{Family: report.MacOS, Version: "14.5", Build: "23F79", Arch: report.ARM64},
+		Random:  rand.Reader,
+		Now: func() time.Time {
+			tp.mu.Lock()
+			defer tp.mu.Unlock()
+			return tp.now
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tp.Page = page
+	tp.client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	ctx, cancel := context.WithCancel(context.Background())
+	served := make(chan error, 1)
+	go func() { served <- page.Serve(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		if err := <-served; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	})
+	return tp
+}
+
+func (tp *testPage) advance(d time.Duration) {
+	tp.mu.Lock()
+	defer tp.mu.Unlock()
+	tp.now = tp.now.Add(d)
+}
+
+type request struct {
+	method, path, host, origin, site string
+	form                             url.Values
+}
+
+// do sends a request as the browser tab of the page sends it, unless the request says otherwise.
+func (tp *testPage) do(t *testing.T, r request) (*http.Response, string) {
+	t.Helper()
+	var body io.Reader
+	if r.form != nil {
+		body = strings.NewReader(r.form.Encode())
+	}
+	req, err := http.NewRequest(r.method, "http://"+tp.host+r.path, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.host != "" {
+		req.Host = r.host
+	}
+	if r.method == http.MethodPost {
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("Origin", "http://"+tp.host)
+		req.Header.Set("Sec-Fetch-Site", "same-origin")
+		if r.origin != "" {
+			req.Header.Set("Origin", r.origin)
+		}
+		if r.site != "" {
+			req.Header.Set("Sec-Fetch-Site", r.site)
+		}
+	}
+	resp, err := tp.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	text, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp, string(text)
+}
+
+func (tp *testPage) post(t *testing.T, action string, form url.Values) (*http.Response, string) {
+	t.Helper()
+	return tp.do(t, request{method: http.MethodPost, path: tp.path + action, form: form})
+}
+
+func (tp *testPage) get(t *testing.T) string {
+	t.Helper()
+	resp, text := tp.do(t, request{method: http.MethodGet, path: tp.path})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("page answered %d", resp.StatusCode)
+	}
+	return text
+}
+
+func (tp *testPage) signInWithCode(t *testing.T) {
+	t.Helper()
+	if resp, _ := tp.post(t, "code", url.Values{"email": {"anna@example.test"}}); resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("code answered %d", resp.StatusCode)
+	}
+	if page := tp.get(t); !strings.Contains(page, "anna@example.test") {
+		t.Fatal("the code step does not name the email")
+	}
+	tp.post(t, "verify", url.Values{"code": {"123456"}})
+	if page := tp.get(t); !strings.Contains(page, "Name this laptop") || !strings.Contains(page, "Anna&#39;s MacBook") {
+		t.Fatalf("laptop step: %s", page)
+	}
+}
+
+// The local page refuses another Host, a POST without the same Origin or Sec-Fetch-Site, another
+// path, and any request after its end or after 15 minutes.
+func TestLocalPageRefusals(t *testing.T) {
+	tp := startPage(t)
+	refused := map[string]request{
+		"another Host":             {method: http.MethodGet, path: tp.path, host: "localhost:" + strings.Split(tp.host, ":")[1]},
+		"a rebinding Host":         {method: http.MethodGet, path: tp.path, host: "attacker.example.test"},
+		"a POST of another Origin": {method: http.MethodPost, path: tp.path + "code", origin: "https://attacker.example.test", form: url.Values{"email": {"a@example.test"}}},
+		"a POST of another site":   {method: http.MethodPost, path: tp.path + "code", site: "cross-site", form: url.Values{"email": {"a@example.test"}}},
+		"a POST with no site":      {method: http.MethodPost, path: tp.path + "code", site: "none", form: url.Values{"email": {"a@example.test"}}},
+		"another path":             {method: http.MethodGet, path: "/"},
+		"a guessed path":           {method: http.MethodGet, path: "/" + strings.Repeat("A", 43) + "/"},
+		"a callback with no flow":  {method: http.MethodGet, path: "/callback?code=c&state=s"},
+	}
+	for name, r := range refused {
+		if resp, _ := tp.do(t, r); resp.StatusCode < 400 {
+			t.Errorf("%s answered %d", name, resp.StatusCode)
+		}
+	}
+	resp, page := tp.do(t, request{method: http.MethodGet, path: tp.path})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(page, "Sign in with Google") || !strings.Contains(page, "Email me a code") {
+		t.Fatalf("page %d: %s", resp.StatusCode, page)
+	}
+	if csp := resp.Header.Get("Content-Security-Policy"); csp != "default-src 'self'; frame-ancestors 'none'" {
+		t.Errorf("Content-Security-Policy %q", csp)
+	}
+	if resp.Header.Get("Referrer-Policy") != "no-referrer" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Errorf("headers %v", resp.Header)
+	}
+	if strings.Contains(page, "https://") {
+		t.Error("the page loads an outside resource")
+	}
+	tp.advance(Lifetime)
+	if resp, _ := tp.do(t, request{method: http.MethodGet, path: tp.path}); resp.StatusCode != http.StatusGone {
+		t.Errorf("after 15 minutes the page answered %d", resp.StatusCode)
+	}
+}
+
+// A person signs in with an email code, names the laptop, confirms a move, and the device token goes
+// to the service. The page then refuses each request.
+func TestEmailCodeEnrollsWithAMove(t *testing.T) {
+	tp := startPage(t)
+	tp.region.enrollErr = []error{&region.Refusal{Status: 409, Code: "refused", Reason: "move_needs_confirmation"}}
+	tp.get(t)
+	tp.signInWithCode(t)
+	tp.post(t, "enroll", url.Values{"name": {"Anna's Laptop"}, "move": {"true"}})
+	if page := tp.get(t); !strings.Contains(page, "Move it to me") {
+		t.Fatalf("move step: %s", page)
+	}
+	if len(tp.service.stored) != 0 {
+		t.Fatal("a token was stored before the move was confirmed")
+	}
+	resp, page := tp.post(t, "enroll", url.Values{"move": {"true"}, "name": {"Another Name"}})
+	if resp.StatusCode != http.StatusOK || !strings.Contains(page, "You can close this tab") {
+		t.Fatalf("end %d: %s", resp.StatusCode, page)
+	}
+	if strings.Contains(page, deviceToken) || strings.Contains(page, sessionToken) {
+		t.Error("the page shows a token")
+	}
+	enrolls := tp.region.enrolls
+	if len(enrolls) != 2 || enrolls[0].Move || !enrolls[1].Move {
+		t.Fatalf("enrollments %+v", enrolls)
+	}
+	for _, e := range enrolls {
+		if e.Name != "Anna's Laptop" || e.Proof != "proof" || e.PublicKey != "public-key" || e.SessionToken != sessionToken || e.Organization != orgID || e.OS.Family != report.MacOS {
+			t.Errorf("enrollment %+v", e)
+		}
+	}
+	hash := sha256.Sum256([]byte(sessionToken))
+	for _, s := range tp.service.signed {
+		if s.OrganizationID != orgID || s.SessionHash != hex.EncodeToString(hash[:]) {
+			t.Errorf("signed %+v", s)
+		}
+	}
+	stored := tp.service.stored
+	if len(stored) != 1 || stored[0].DeviceToken != deviceToken || stored[0].LaptopID != laptopID || stored[0].OrganizationName != "Example" || stored[0].LaptopName != "Anna's Laptop" {
+		t.Fatalf("stored %+v", stored)
+	}
+	select {
+	case <-tp.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the page did not end")
+	}
+}
+
+// The first enrollment never sends a move, whatever the form says.
+func TestMoveOnlyAfterTheConfirmation(t *testing.T) {
+	tp := startPage(t)
+	tp.signInWithCode(t)
+	tp.post(t, "enroll", url.Values{"name": {"Anna's MacBook"}, "move": {"true"}})
+	if len(tp.region.enrolls) != 1 || tp.region.enrolls[0].Move {
+		t.Errorf("enrollments %+v", tp.region.enrolls)
+	}
+}
+
+func TestBadInputIsRefused(t *testing.T) {
+	tp := startPage(t)
+	tp.post(t, "code", url.Values{"email": {"not an email"}})
+	if page := tp.get(t); !strings.Contains(page, "Check what you typed") {
+		t.Errorf("a bad email: %s", page)
+	}
+	tp.post(t, "enroll", url.Values{"name": {"Anna's MacBook"}})
+	if len(tp.region.enrolls) != 0 {
+		t.Error("an enrollment went out with no sign-in")
+	}
+	tp.signInWithCode(t)
+	for _, name := range []string{"", strings.Repeat("a", 65), "<script>", "name/with/slash"} {
+		tp.post(t, "enroll", url.Values{"name": {name}})
+	}
+	if len(tp.region.enrolls) != 0 {
+		t.Errorf("bad names enrolled: %+v", tp.region.enrolls)
+	}
+	tp.post(t, "verify", url.Values{"code": {"12345"}})
+	if resp, _ := tp.post(t, "unknown", url.Values{}); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("an unknown action answered %d", resp.StatusCode)
+	}
+}
+
+// The SSO code is taken only with the state of this page, once, and goes to the region with the
+// verifier whose S256 challenge started the flow.
+func TestSSOCallback(t *testing.T) {
+	tp := startPage(t)
+	tp.get(t)
+	resp, _ := tp.post(t, "sso", url.Values{"provider": {"google"}, "email": {"anna@example.test"}})
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "https://accounts.example.test/auth" {
+		t.Fatalf("sso answered %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	start := tp.region.sso[0]
+	if start.Provider != "google" || start.Email != "anna@example.test" || start.Port != tp.port() || len(start.State) != 43 {
+		t.Fatalf("sso start %+v", start)
+	}
+	if resp, _ := tp.do(t, request{method: http.MethodGet, path: "/callback?code=c&state=" + strings.Repeat("x", 43)}); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a callback with another state answered %d", resp.StatusCode)
+	}
+	if resp, _ := tp.do(t, request{method: http.MethodGet, path: "/callback?code=c&state=" + start.State}); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("the callback answered %d", resp.StatusCode)
+	}
+	if resp, _ := tp.do(t, request{method: http.MethodGet, path: "/callback?code=c&state=" + start.State}); resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a second callback answered %d", resp.StatusCode)
+	}
+	if len(tp.region.trades) != 1 {
+		t.Fatalf("trades %+v", tp.region.trades)
+	}
+	trade := tp.region.trades[0]
+	challenge := sha256.Sum256([]byte(trade.CodeVerifier))
+	if trade.Code != "c" || trade.Port != tp.port() || base64.RawURLEncoding.EncodeToString(challenge[:]) != start.CodeChallenge {
+		t.Errorf("trade %+v does not match the challenge", trade)
+	}
+	if page := tp.get(t); !strings.Contains(page, "Name this laptop") {
+		t.Errorf("after the callback: %s", page)
+	}
+}
+
+func TestSSOOfAnUnknownProviderIsRefused(t *testing.T) {
+	tp := startPage(t)
+	tp.get(t)
+	if resp, _ := tp.post(t, "sso", url.Values{"provider": {"github"}}); resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != tp.path {
+		t.Errorf("sso of an unknown provider answered %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	if len(tp.region.sso) != 0 {
+		t.Error("an unknown provider reached the region")
+	}
+}
+
+func TestCallbackErrorIsShown(t *testing.T) {
+	tp := startPage(t)
+	tp.get(t)
+	tp.post(t, "sso", url.Values{"provider": {"microsoft"}})
+	state := tp.region.sso[0].State
+	tp.do(t, request{method: http.MethodGet, path: "/callback?error=provider_not_allowed&state=" + state})
+	if page := tp.get(t); !strings.Contains(page, "does not allow this way") {
+		t.Errorf("page after a refused callback: %s", page)
+	}
+}
+
+func TestEndedSessionGoesBackToSignIn(t *testing.T) {
+	tp := startPage(t)
+	tp.region.enrollErr = []error{&region.Refusal{Status: 401, Code: "unauthenticated"}}
+	tp.signInWithCode(t)
+	tp.post(t, "enroll", url.Values{"name": {"Anna's MacBook"}})
+	if page := tp.get(t); !strings.Contains(page, "The sign-in ended") || !strings.Contains(page, "Email me a code") {
+		t.Errorf("page: %s", page)
+	}
+}
+
+func TestUnreachableServiceStoresNothing(t *testing.T) {
+	tp := startPage(t)
+	tp.signInWithCode(t)
+	tp.region.enrollErr = []error{errors.New("network")}
+	tp.post(t, "enroll", url.Values{"name": {"Anna's MacBook"}})
+	if page := tp.get(t); !strings.Contains(page, "Cannot reach TrustOrbit") {
+		t.Errorf("page: %s", page)
+	}
+	if len(tp.service.stored) != 0 {
+		t.Error("a token was stored after a failed enrollment")
+	}
+}
+
+func TestValidName(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Anna's MacBook Pro (2024)": true,
+		"Ünal-PC.local":             true,
+		"":                          false,
+		strings.Repeat("é", 64):     true,
+		strings.Repeat("é", 65):     false,
+		"a_b":                       false,
+	} {
+		if ValidName(name) != want {
+			t.Errorf("%q: %v", name, !want)
+		}
+	}
+}
