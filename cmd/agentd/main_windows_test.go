@@ -68,3 +68,21 @@ func TestServiceFailureExits(t *testing.T) {
 		t.Errorf("exit %v %d %v", specific, code, h.err)
 	}
 }
+
+func TestInstallStep(t *testing.T) {
+	cases := []struct {
+		args []string
+		step bool
+	}{
+		{nil, false},
+		{[]string{"prepare"}, true},
+		{[]string{"prepare", "now"}, false},
+		{[]string{"Prepare"}, false},
+		{[]string{"install"}, false},
+	}
+	for _, c := range cases {
+		if _, ok := installStep(c.args); ok != c.step {
+			t.Errorf("installStep(%q) gave a step %v, want %v", c.args, ok, c.step)
+		}
+	}
+}
