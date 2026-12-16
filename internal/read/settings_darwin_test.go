@@ -411,9 +411,15 @@ func TestAutoUpdates(t *testing.T) {
 		{"one false is off with the other not held", func(m *recordedMac) {
 			m.files[fsPath(updatePath)] = plist(`<key>AutomaticCheckEnabled</key><false/>`)
 		}, boolOf(false)},
-		{"a key not held is null", func(m *recordedMac) {
+		{"no install key held is null", func(m *recordedMac) {
 			m.files[fsPath(updatePath)] = plist(`<key>AutomaticCheckEnabled</key><true/>`)
 		}, nil},
+		{"no check key held is the default of macOS, which checks", func(m *recordedMac) {
+			m.files[fsPath(updatePath)] = plist(`<key>AutomaticallyInstallMacOSUpdates</key><integer>1</integer>`)
+		}, boolOf(true)},
+		{"no check key held and the install off is off", func(m *recordedMac) {
+			m.files[fsPath(updatePath)] = plist(`<key>AutomaticallyInstallMacOSUpdates</key><false/>`)
+		}, boolOf(false)},
 		{"no list is null", func(m *recordedMac) { delete(m.files, fsPath(updatePath)) }, nil},
 		{"the managed profile wins key by key", func(m *recordedMac) {
 			m.files[managed] = plist(`<key>AutomaticallyInstallMacOSUpdates</key><false/>`)

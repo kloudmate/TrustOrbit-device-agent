@@ -244,9 +244,12 @@ func displaySleepSeconds(ctx context.Context, sys macSystem) (float64, error) {
 }
 
 // autoUpdates reads the two keys of Software Update. A managed profile wins key by key. One false
-// is off. Both true is on. A key that no source holds, with none false, is not a value.
+// is off. Both true is on. macOS checks for updates when no source holds AutomaticCheckEnabled, so
+// that absence is on. The default of AutomaticallyInstallMacOSUpdates differs across macOS versions,
+// so its absence, with none false, is not a value.
 func autoUpdates(ctx context.Context, sys macSystem) *bool {
-	keys := []string{"AutomaticCheckEnabled", "AutomaticallyInstallMacOSUpdates"}
+	const checkKey = "AutomaticCheckEnabled"
+	keys := []string{checkKey, "AutomaticallyInstallMacOSUpdates"}
 	values := map[string]bool{}
 	for _, path := range []string{
 		filepath.Join(managedPreferences, softwareUpdate+".plist"),
@@ -271,6 +274,9 @@ func autoUpdates(ctx context.Context, sys macSystem) *bool {
 				values[key] = on
 			}
 		}
+	}
+	if _, held := values[checkKey]; !held {
+		values[checkKey] = true
 	}
 	for _, key := range keys {
 		if on, ok := values[key]; ok && !on {
