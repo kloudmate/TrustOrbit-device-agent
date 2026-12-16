@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/read"
@@ -142,5 +143,20 @@ func TestPersonValuesAreKeptWithTheEnrollment(t *testing.T) {
 	}
 	if e, _ := s.Enrollment(); e != nil {
 		t.Errorf("the person values outlived the token: %+v", e)
+	}
+}
+
+// The stored names of the person values are part of the store, so a rename in the code never
+// loses the kept values of a laptop.
+func TestPersonValuesKeepTheirStoredNames(t *testing.T) {
+	vault := newMemVault()
+	minutes := 5
+	err := New(vault).SaveEnrollment(Enrollment{DeviceToken: "us.token", PersonValues: read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}, PasswordManager: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `"personValues":{"read":true,"screenLock":{"on":true,"minutes":5},"passwordManager":true}`
+	if got := string(vault.items[ItemDeviceToken]); !strings.Contains(got, want) {
+		t.Errorf("stored %s, want it to hold %s", got, want)
 	}
 }
