@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"testing"
 )
 
@@ -59,8 +60,14 @@ func TestPlaceholderAndClonedUUIDs(t *testing.T) {
 		if err != nil || again != id {
 			t.Errorf("uuid %q: a reinstall gave %s, want %s (%v)", uuid, again, id, err)
 		}
-		if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
-			t.Errorf("uuid %q: fallback file %v %v", uuid, info, err)
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Errorf("uuid %q: fallback file: %v", uuid, err)
+			continue
+		}
+		// Windows has no mode bits: the ACL of the store folder guards the file there.
+		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+			t.Errorf("uuid %q: fallback file mode %v", uuid, info.Mode().Perm())
 		}
 	}
 }
