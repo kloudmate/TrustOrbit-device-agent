@@ -4,11 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"errors"
 	"image"
 	"image/draw"
 	"image/png"
-	"net/url"
 	"runtime"
 	"sync"
 	"time"
@@ -43,19 +41,6 @@ func openURL(address string) error {
 	}
 	defer windows.CoUninitialize()
 	return windows.ShellExecute(0, verb, target, nil, nil, windows.SW_SHOWNORMAL)
-}
-
-// webAddress gives the address again in its parsed form, or an error unless it is an absolute http
-// or https address with a host.
-func webAddress(address string) (string, error) {
-	u, err := url.Parse(address)
-	if err != nil {
-		return "", err
-	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Opaque != "" || u.User != nil {
-		return "", errors.New("not a web address")
-	}
-	return u.String(), nil
 }
 
 // readSessionLock gives nil: the service reads the settings of the person in HKU itself.

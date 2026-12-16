@@ -13,6 +13,7 @@ import (
 	"image/color"
 	"image/png"
 	"log/slog"
+	"net/url"
 	"os"
 	"sync"
 	"time"
@@ -327,4 +328,17 @@ func trayIcon() []byte {
 		panic("menu icon not drawn: " + err.Error())
 	}
 	return out.Bytes()
+}
+
+// webAddress gives the address again in its parsed form, or an error unless it is an absolute http
+// or https address with a host.
+func webAddress(address string) (string, error) {
+	u, err := url.Parse(address)
+	if err != nil {
+		return "", err
+	}
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Opaque != "" || u.User != nil {
+		return "", errors.New("not a web address")
+	}
+	return u.String(), nil
 }

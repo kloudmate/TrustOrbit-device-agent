@@ -16,6 +16,8 @@ jobs:
     runs-on: macos-latest
     environment: release
     timeout-minutes: 45
+    outputs:
+      signed: ${{ env.HAS_DEVELOPER_ID == 'true' && env.HAS_NOTARY == 'true' }}
     env:
       API_ORIGIN: ${{ vars.US_API_ORIGIN }}
       APP_ORIGIN: ${{ vars.US_APP_ORIGIN }}
@@ -133,11 +135,12 @@ jobs:
       - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
         with:
           subject-path: dist/*
-      # A release without the Developer ID holds test builds only, so it is a prerelease.
+      # A release that holds a test build of either system is a prerelease. A platform job sets the
+      # output signed only once it signs with the release identity.
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TEST_BUILD: ${{ secrets.APPLE_CERTIFICATES_P12 == '' }}
+          TEST_BUILD: ${{ needs.macos.outputs.signed != 'true' || needs.windows.outputs.signed != 'true' }}
         run: |
           prerelease=
           [ "$TEST_BUILD" = true ] && prerelease=--prerelease
