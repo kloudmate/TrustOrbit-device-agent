@@ -122,7 +122,7 @@ func formatUUID(b []byte, littleEndian bool) string {
 // Read reads the values of the published list. A value that cannot be read stays null, so it goes
 // on notRead. Only a failed read of the system fails the whole read.
 func Read(ctx context.Context, in Input) (Output, error) {
-	osValue, err := readOS()
+	osValue, err := SystemOS()
 	if err != nil {
 		return Output{}, err
 	}
@@ -176,7 +176,8 @@ type versionValues struct {
 	NativeMachine uint16
 }
 
-func readOS() (report.OS, error) {
+// SystemOS reads the name, version, build and architecture of the system.
+func SystemOS() (report.OS, error) {
 	key, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`, registry.QUERY_VALUE)
 	if err != nil {
 		return report.OS{}, err

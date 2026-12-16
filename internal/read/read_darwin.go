@@ -55,7 +55,7 @@ func ioregUUID(out []byte) (string, error) {
 // on notRead. Only a failed read of the system fails the whole read. Root reads the person's own
 // files at any time, so the Mac keeps no person values.
 func Read(ctx context.Context, in Input) (Output, error) {
-	osValue, err := readOS()
+	osValue, err := SystemOS()
 	if err != nil {
 		return Output{}, err
 	}
@@ -79,6 +79,8 @@ type program struct {
 	path  string
 	args  []string
 	stdin []byte
+	// combined takes standard error into the output too.
+	combined bool
 }
 
 func (liveMac) run(ctx context.Context, p program) (commandResult, error) {
@@ -88,6 +90,9 @@ func (liveMac) run(ctx context.Context, p program) (commandResult, error) {
 	cmd.Stdin = bytes.NewReader(p.stdin)
 	var out boundedBuffer
 	cmd.Stdout = &out
+	if p.combined {
+		cmd.Stderr = &out
+	}
 	err := cmd.Run()
 	var exit *exec.ExitError
 	switch {
@@ -203,7 +208,8 @@ func (liveMac) hardwareUUID(ctx context.Context) (string, error) {
 	return PlatformUUID(ctx)
 }
 
-func readOS() (report.OS, error) {
+// SystemOS reads the name, version, build and architecture of the system.
+func SystemOS() (report.OS, error) {
 	version, err := unix.Sysctl("kern.osproductversion")
 	if err != nil {
 		return report.OS{}, err
