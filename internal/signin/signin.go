@@ -189,6 +189,10 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.Host != p.host:
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
+	case r.Method == http.MethodPost && r.Header.Get("Origin") == "http://"+p.host && r.Header.Get("Sec-Fetch-Site") == "":
+		// Safari before 16.4 sends no Sec-Fetch-Site. The page names the block rather than a bare refusal.
+		http.Error(w, texts["error.browser"], http.StatusForbidden)
+		return
 	case r.Method == http.MethodPost && (r.Header.Get("Origin") != "http://"+p.host || r.Header.Get("Sec-Fetch-Site") != "same-origin"):
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return

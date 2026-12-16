@@ -184,7 +184,11 @@ func (tp *testPage) do(t *testing.T, r request) (*http.Response, string) {
 		default:
 			req.Header.Set("Origin", r.origin)
 		}
-		if r.site != "" {
+		switch r.site {
+		case "":
+		case "-":
+			req.Header.Del("Sec-Fetch-Site")
+		default:
 			req.Header.Set("Sec-Fetch-Site", r.site)
 		}
 	}
@@ -248,6 +252,12 @@ func TestLocalPageRefusals(t *testing.T) {
 		if resp, _ := tp.do(t, r); resp.StatusCode < 400 {
 			t.Errorf("%s answered %d", name, resp.StatusCode)
 		}
+	}
+	if resp, text := tp.do(t, request{method: http.MethodPost, path: tp.path + "code", site: "-", form: url.Values{"email": {"a@example.test"}}}); resp.StatusCode != http.StatusForbidden || !strings.Contains(text, "Safari to version 16.4") {
+		t.Errorf("a POST of a browser with no Sec-Fetch-Site answered %d %q", resp.StatusCode, text)
+	}
+	if len(tp.region.sso)+len(tp.region.enrolls) != 0 {
+		t.Error("a refused post reached the region")
 	}
 	resp, page := tp.do(t, request{method: http.MethodGet, path: tp.path})
 	if resp.StatusCode != http.StatusOK || !strings.Contains(page, "Sign in with Google") || !strings.Contains(page, "Email me a code") {
