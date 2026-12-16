@@ -359,7 +359,7 @@ func TestStatus(t *testing.T) {
 	if !status.UpdateAvailable || status.LatestVersion != "9.0.0" || status.State != channel.StateReporting {
 		t.Errorf("status %+v", status)
 	}
-	if status.DeviceID != deviceID || status.LaptopName != "Anna's MacBook" || status.LastReportAt != "2026-12-15T10:00:00Z" {
+	if status.DeviceID != deviceID || status.LaptopName != "Anna's MacBook" || status.OrganizationID != orgID || status.LastReportAt != "2026-12-15T10:00:00Z" {
 		t.Errorf("status %+v", status)
 	}
 	key, err := base64.RawURLEncoding.DecodeString(status.PublicKey)

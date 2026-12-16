@@ -324,6 +324,7 @@ func (s *Service) Status() channel.Status {
 	}
 	if e := s.enrollment; e != nil {
 		status.LaptopName = e.LaptopName
+		status.OrganizationID = e.OrganizationID
 		status.OrganizationName = e.OrganizationName
 		status.LatestVersion = e.LatestVersion
 		status.UpdateAvailable = report.Newer(e.LatestVersion, report.AgentVersion)

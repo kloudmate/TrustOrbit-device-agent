@@ -84,6 +84,7 @@ type Status struct {
 	PublicKey        string `json:"publicKey"`
 	DefaultName      string `json:"defaultName"`
 	LaptopName       string `json:"laptopName"`
+	OrganizationID   string `json:"organizationId"`
 	OrganizationName string `json:"organizationName"`
 	LastReportAt     string `json:"lastReportAt"`
 	UpdateAvailable  bool   `json:"updateAvailable"`
