@@ -1,9 +1,16 @@
 package read
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
 	"os/exec"
+	"os/user"
+	"path/filepath"
 	"regexp"
 	"time"
 
@@ -44,14 +51,87 @@ func ioregUUID(out []byte) (string, error) {
 	return string(m[1]), nil
 }
 
-// Read reads the values of the published list. A value that this build does not read stays null,
-// so it goes on notRead.
-func Read(_ context.Context, _ Input) (Output, error) {
+// Read reads the values of the published list. A value that cannot be read stays null, so it goes
+// on notRead. Only a failed read of the system fails the whole read. Root reads the person's own
+// files at any time, so the Mac keeps no person values.
+func Read(ctx context.Context, in Input) (Output, error) {
 	osValue, err := readOS()
 	if err != nil {
 		return Output{}, err
 	}
-	return Output{Reads: report.Reads{OS: osValue}}, nil
+	reads := readValues(ctx, liveMac{}, in.Person)
+	reads.OS = osValue
+	return Output{Reads: reads}, nil
+}
+
+// liveMac reads the Mac itself.
+type liveMac struct{}
+
+// maxCommandOutput bounds what a program may print. The reads expect a few KiB.
+const maxCommandOutput = 1 << 20
+
+func (liveMac) command(ctx context.Context, path string, args ...string) (commandResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, args...)
+	var out boundedBuffer
+	cmd.Stdout = &out
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case out.over:
+		return commandResult{}, errors.New("program output passes its bound")
+	case errors.As(err, &exit) && ctx.Err() == nil:
+		return commandResult{stdout: out.buf.Bytes(), exit: exit.ExitCode()}, nil
+	case err != nil:
+		return commandResult{}, err
+	}
+	return commandResult{stdout: out.buf.Bytes()}, nil
+}
+
+type boundedBuffer struct {
+	buf  bytes.Buffer
+	over bool
+}
+
+func (b *boundedBuffer) Write(p []byte) (int, error) {
+	if b.buf.Len()+len(p) > maxCommandOutput {
+		b.over = true
+		return 0, errors.New("program output passes its bound")
+	}
+	return b.buf.Write(p)
+}
+
+func (liveMac) readFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("%s passes its bound", filepath.Base(path))
+	}
+	return data, nil
+}
+
+func (liveMac) readDir(path string) ([]fs.DirEntry, error) {
+	return os.ReadDir(path)
+}
+
+func (liveMac) account(uid string) (macAccount, error) {
+	u, err := user.LookupId(uid)
+	if err != nil {
+		return macAccount{}, err
+	}
+	return macAccount{name: u.Username, home: u.HomeDir}, nil
+}
+
+func (liveMac) hardwareUUID(ctx context.Context) (string, error) {
+	return PlatformUUID(ctx)
 }
 
 func readOS() (report.OS, error) {
