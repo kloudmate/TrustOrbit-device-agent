@@ -20,7 +20,7 @@ type recordedRegistry struct {
 	failing map[string]bool
 }
 
-var errAccessDenied = errors.New("Access is denied.")
+var errAccessDenied = errors.New("access is denied")
 
 func newRegistry(values map[string]map[string]any) *recordedRegistry {
 	return &recordedRegistry{values: values, failing: map[string]bool{}}
