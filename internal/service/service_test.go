@@ -543,3 +543,57 @@ func TestPersonValuesFollowTheEnrollment(t *testing.T) {
 		t.Errorf("the values of a replaced token were stored: %+v", saved)
 	}
 }
+
+// The service keeps a session lock only from the person who signed the laptop in, stores it with
+// the enrollment, and passes it to the next read.
+func TestSessionLockOnlyFromTheSignedInPerson(t *testing.T) {
+	w := newWorld(t)
+	on, delay := true, 300.0
+	lock := read.SessionLock{AskForPassword: &on, DelaySeconds: &delay}
+	if err := w.service.KeepSessionLock(console, lock); err == nil {
+		t.Error("a session lock was kept before the sign-in")
+	}
+	w.enroll(t)
+	other := console
+	other.Account, other.ConsoleAccount = "502", "502"
+	if err := w.service.KeepSessionLock(other, lock); err == nil {
+		t.Error("the session lock of another account was kept")
+	}
+	if err := w.service.KeepSessionLock(channel.Peer{}, lock); err == nil {
+		t.Error("a peer with no account was kept")
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.SessionLock != nil {
+		t.Fatalf("stored %+v", saved)
+	}
+	if err := w.service.KeepSessionLock(console, lock); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.SessionLock, &lock) {
+		t.Fatalf("stored %+v", saved)
+	}
+	w.service.cycle(context.Background(), wakeEnrolled)
+	if last := w.inputs[len(w.inputs)-1]; !reflect.DeepEqual(last.Session, &lock) {
+		t.Errorf("read input %+v", last)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.SessionLock, &lock) {
+		t.Errorf("the accepted report dropped the session lock: %+v", saved)
+	}
+	w.enroll(t)
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.SessionLock != nil {
+		t.Errorf("a new sign-in kept the session lock: %+v", saved)
+	}
+}
+
+func TestSessionLockOffItsBoundsIsRefused(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	for _, seconds := range []float64{-1, 86401, 1.5} {
+		n := seconds
+		if err := w.service.KeepSessionLock(console, read.SessionLock{IdleSeconds: &n}); err == nil {
+			t.Errorf("idle %v kept", seconds)
+		}
+		if err := w.service.KeepSessionLock(console, read.SessionLock{DelaySeconds: &n}); err == nil {
+			t.Errorf("delay %v kept", seconds)
+		}
+	}
+}

@@ -130,7 +130,11 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 	if enrollment == nil || (held && cause != wakeEnrolled) {
 		return
 	}
-	out, err := s.Read(ctx, read.Input{Person: enrollment.LocalAccount, Kept: enrollment.PersonValues})
+	out, err := s.Read(ctx, read.Input{
+		Person:  enrollment.LocalAccount,
+		Kept:    enrollment.PersonValues,
+		Session: enrollment.SessionLock,
+	})
 	if err != nil {
 		s.Logger.Warn("laptop read failed", "cause", "os")
 		return
@@ -237,6 +241,8 @@ func (s *Service) accepted(e store.Enrollment) {
 	if !s.current(e.DeviceToken) {
 		return
 	}
+	// The session lock can arrive over the channel while the report is on its way.
+	e.SessionLock = s.enrollment.SessionLock
 	if err := s.Store.SaveEnrollment(e); err != nil {
 		s.Logger.Error("report progress not stored", "cause", "store")
 	}
@@ -387,6 +393,33 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 	case s.enrolled <- struct{}{}:
 	default:
 	}
+	return nil
+}
+
+// KeepSessionLock keeps the screen lock that the user part read in its session, only for the
+// person who signed the laptop in. A value from the session of another account never reaches the
+// report. The value waits for the next tick, which reports it when it changed the lock.
+func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) error {
+	if !lock.Valid() {
+		return errors.New("session lock off its bounds")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.enrollment == nil:
+		return errors.New("no person signed the laptop in")
+	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
+		return errors.New("the peer is not the person who signed the laptop in")
+	case reflect.DeepEqual(s.enrollment.SessionLock, &lock):
+		return nil
+	}
+	kept := *s.enrollment
+	kept.SessionLock = &lock
+	if err := s.Store.SaveEnrollment(kept); err != nil {
+		s.Logger.Error("session lock not stored", "cause", "store")
+		return err
+	}
+	s.enrollment = &kept
 	return nil
 }
 
