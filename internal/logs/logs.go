@@ -1,3 +1,5 @@
+//go:build darwin || windows
+
 // Package logs writes the log lines of both parts of the agent to the log of the system: the
 // unified log on macOS and the Application event log on Windows.
 package logs
