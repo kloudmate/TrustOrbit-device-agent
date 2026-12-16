@@ -121,14 +121,28 @@ func formatUUID(b []byte, littleEndian bool) string {
 
 // Read reads the values of the published list. A value that cannot be read stays null, so it goes
 // on notRead. Only a failed read of the system fails the whole read.
-func Read(ctx context.Context, _ Input) (Output, error) {
+func Read(ctx context.Context, in Input) (Output, error) {
 	osValue, err := readOS()
 	if err != nil {
 		return Output{}, err
 	}
-	reads, _ := readValues(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}}, personInput{})
-	reads.OS = osValue
-	return Output{Reads: reads}, nil
+	out := readOutput(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}}, in)
+	out.Reads.OS = osValue
+	return out, nil
+}
+
+// readOutput maps the person values of the shared contract to the reads of the person logic and
+// back. It leaves the OS to Read.
+func readOutput(ctx context.Context, sys systemView, in Input) Output {
+	person := personInput{
+		person: in.Person,
+		kept:   personValues{read: in.Kept.Read, screenLock: in.Kept.ScreenLock, passwordManager: in.Kept.PasswordManager},
+	}
+	reads, kept := readValues(ctx, sys, person)
+	return Output{
+		Reads:  reads,
+		Person: PersonValues{Read: kept.read, ScreenLock: kept.screenLock, PasswordManager: kept.passwordManager},
+	}
 }
 
 // systemView holds the sources of the reads, so tests run over recorded answers.

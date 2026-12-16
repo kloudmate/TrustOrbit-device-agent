@@ -470,3 +470,52 @@ func TestRegistryOpensForReadingOnly(t *testing.T) {
 		t.Errorf("registry access %#x holds more than reading", readAccess)
 	}
 }
+
+func TestEachListedWindowsNameIsAPasswordManager(t *testing.T) {
+	for _, product := range PasswordManagers {
+		if len(product.DisplayNames) == 0 {
+			continue
+		}
+		if name := product.DisplayNames[0]; !isPasswordManager(name) {
+			t.Errorf("%s: display name %q is not matched", product.Name, name)
+		}
+	}
+}
+
+// Read passes the person and the kept values to the reads and gives back the values to keep.
+func TestReadOutputCarriesThePersonValues(t *testing.T) {
+	values := windows11Home()
+	set(values, personHive+`\Control Panel\Desktop`, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
+	sys := systemView{registry: newRegistry(values), wmi: recordedWMI{status: 1, antivirus: []uint32{397568}}}
+
+	out := readOutput(context.Background(), sys, Input{Person: personSID})
+	if lockText(out.Reads.ScreenLock) != "on after 15" || boolText(out.Reads.PasswordManager) != "true" {
+		t.Errorf("logged on: screen lock %s, password manager %s", lockText(out.Reads.ScreenLock), boolText(out.Reads.PasswordManager))
+	}
+	if !out.Person.Read || lockText(out.Person.ScreenLock) != "on after 15" || !out.Person.PasswordManager {
+		t.Errorf("logged on: values to keep %+v", out.Person)
+	}
+
+	for key := range values {
+		if strings.HasPrefix(key, personHive) {
+			delete(values, key)
+		}
+	}
+	sys.registry = newRegistry(values)
+	off := readOutput(context.Background(), sys, Input{Person: personSID, Kept: out.Person})
+	if lockText(off.Reads.ScreenLock) != "on after 15" || boolText(off.Reads.PasswordManager) != "true" {
+		t.Errorf("logged off: screen lock %s, password manager %s, want the kept values", lockText(off.Reads.ScreenLock), boolText(off.Reads.PasswordManager))
+	}
+	if off.Person.Read != out.Person.Read || lockText(off.Person.ScreenLock) != lockText(out.Person.ScreenLock) || off.Person.PasswordManager != out.Person.PasswordManager {
+		t.Errorf("logged off changed the values to keep: %+v", off.Person)
+	}
+
+	none := readOutput(context.Background(), sys, Input{Person: personSID})
+	if none.Reads.ScreenLock != nil || none.Reads.PasswordManager != nil || none.Person.Read {
+		t.Errorf("never read: %s, %s, %+v, want null", lockText(none.Reads.ScreenLock), boolText(none.Reads.PasswordManager), none.Person)
+	}
+	before := readOutput(context.Background(), sys, Input{})
+	if before.Reads.ScreenLock != nil || before.Person.Read {
+		t.Errorf("before the sign-in: %s, %+v, want null", lockText(before.Reads.ScreenLock), before.Person)
+	}
+}

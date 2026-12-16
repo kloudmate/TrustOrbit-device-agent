@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"golang.org/x/sys/windows/registry"
 
@@ -250,33 +249,14 @@ func uninstallHasPasswordManager(reg registryView, key string) (bool, error) {
 	return false, nil
 }
 
-// passwordManagerNames are the display names of the listed password managers on Windows.
-var passwordManagerNames = []string{
-	"1Password",
-	"Bitwarden",
-	"Dashlane",
-	"KeePass Password Safe",
-	"KeePassXC",
-	"Keeper Password Manager",
-	"LastPass",
-	"NordPass",
-	"Proton Pass",
-	"RoboForm",
-}
-
-// isPasswordManager matches a display name that equals a listed name, or a listed name followed by a
-// space and a version. So "KeePass Password Safe 2.57" matches, and "1Password CLI" does not.
+// isPasswordManager tells whether a display name is one of the listed password managers.
 func isPasswordManager(displayName string) bool {
 	displayName = strings.TrimSpace(displayName)
 	if len([]rune(displayName)) > maxDisplayName {
 		return false
 	}
-	for _, name := range passwordManagerNames {
-		if len(displayName) < len(name) || !strings.EqualFold(displayName[:len(name)], name) {
-			continue
-		}
-		rest := displayName[len(name):]
-		if rest == "" || (len(rest) >= 2 && rest[0] == ' ' && unicode.IsDigit(rune(rest[1]))) {
+	for _, product := range PasswordManagers {
+		if product.MatchesDisplayName(displayName) {
 			return true
 		}
 	}
