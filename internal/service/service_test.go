@@ -597,3 +597,20 @@ func TestSessionLockOffItsBoundsIsRefused(t *testing.T) {
 		}
 	}
 }
+
+// A session lock that arrives while a report is on its way stays with the enrollment.
+func TestSessionLockDuringAReport(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	before := *w.service.enrollment
+	on := true
+	lock := read.SessionLock{AskForPassword: &on}
+	if err := w.service.KeepSessionLock(console, lock); err != nil {
+		t.Fatal(err)
+	}
+	before.LastReportAt = w.now
+	w.service.accepted(before)
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.SessionLock, &lock) || saved.LastReportAt != w.now {
+		t.Errorf("stored %+v", saved)
+	}
+}

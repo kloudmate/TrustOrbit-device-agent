@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
@@ -305,6 +306,12 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 	case <-tp.Done():
 	case <-time.After(5 * time.Second):
 		t.Fatal("the page did not end")
+	}
+	after := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "http://"+tp.host+tp.path, nil)
+	tp.ServeHTTP(after, req)
+	if after.Code != http.StatusGone {
+		t.Errorf("after its end the page answered %d", after.Code)
 	}
 }
 
