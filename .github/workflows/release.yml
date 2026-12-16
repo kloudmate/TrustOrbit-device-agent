@@ -99,8 +99,8 @@ jobs:
         run: |
           dotnet tool install --global wix --version 5.0.2
           "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
-      # A test build of D611, signed with a one-time test certificate whose public part the
-      # release carries. The OV signing of D501 replaces it once KloudMate picks its tool.
+      # A test build, signed with a one-time test certificate whose public part the
+      # release carries. OV signing replaces it once KloudMate picks its tool.
       - name: Build the packages
         run: packaging/windows/build-msi.ps1
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
