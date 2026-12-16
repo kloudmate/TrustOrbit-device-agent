@@ -135,9 +135,9 @@ func (p lockPreferences) complete() bool {
 }
 
 // screenLock reads the lock of the person's own screen saver. A managed profile wins key by key
-// over the person's sources. While no managed profile holds a key, the lock that the user part read
-// in the person's session comes next, then the ByHost preferences of the person. A key that no
-// source holds is not a value, so the lock is null.
+// over the person's sources. While the managed profiles hold none of the keys, the lock that the
+// user part read in the person's session comes next, then the ByHost preferences of the person. A
+// key that no source holds is not a value, so the lock is null.
 func screenLock(ctx context.Context, sys macSystem, in Input) *report.ScreenLock {
 	if !uidPattern.MatchString(in.Person) {
 		return nil

@@ -14,11 +14,11 @@ KEYCHAIN=/Library/Keychains/System.keychain
 
 for uid in $(/usr/bin/pgrep -x loginwindow | /usr/bin/xargs -n1 /bin/ps -o uid= -p 2>/dev/null); do
 	if /bin/launchctl print "gui/$uid/$AGENT_LABEL" >/dev/null 2>&1; then
-		/bin/launchctl bootout "gui/$uid/$AGENT_LABEL"
+		/bin/launchctl bootout "gui/$uid/$AGENT_LABEL" || echo "The user part of uid $uid was not stopped; it ends at logout." >&2
 	fi
 done
 if /bin/launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1; then
-	/bin/launchctl bootout "system/$DAEMON_LABEL"
+	/bin/launchctl bootout "system/$DAEMON_LABEL" || echo "The service was not stopped; it ends at restart." >&2
 fi
 
 /bin/rm -f "/Library/LaunchDaemons/$DAEMON_LABEL.plist" "/Library/LaunchAgents/$AGENT_LABEL.plist"

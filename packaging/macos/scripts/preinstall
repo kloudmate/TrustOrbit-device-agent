@@ -1,15 +1,28 @@
 #!/bin/sh
-# Stops a running agent before an upgrade writes over its files.
+# Stops a running agent before an upgrade writes over its files, and waits until launchd lets go
+# of each job, so the postinstall can load the new one.
 set -eu
 
 DAEMON_LABEL=com.kloudmate.trustorbit.agent
 AGENT_LABEL=com.kloudmate.trustorbit.agent.user
 
-if /bin/launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1; then
-	/bin/launchctl bootout "system/$DAEMON_LABEL"
-fi
-for uid in $(/usr/bin/pgrep -x loginwindow | /usr/bin/xargs -n1 /bin/ps -o uid= -p 2>/dev/null); do
-	if /bin/launchctl print "gui/$uid/$AGENT_LABEL" >/dev/null 2>&1; then
-		/bin/launchctl bootout "gui/$uid/$AGENT_LABEL"
+stop() {
+	target=$1
+	if /bin/launchctl print "$target" >/dev/null 2>&1; then
+		/bin/launchctl bootout "$target" || echo "launchctl bootout $target failed" >&2
+		tries=0
+		while /bin/launchctl print "$target" >/dev/null 2>&1; do
+			tries=$((tries + 1))
+			if [ "$tries" -gt 30 ]; then
+				echo "$target is still loaded" >&2
+				exit 1
+			fi
+			/bin/sleep 1
+		done
 	fi
+}
+
+for uid in $(/usr/bin/pgrep -x loginwindow | /usr/bin/xargs -n1 /bin/ps -o uid= -p 2>/dev/null); do
+	stop "gui/$uid/$AGENT_LABEL"
 done
+stop "system/$DAEMON_LABEL"
