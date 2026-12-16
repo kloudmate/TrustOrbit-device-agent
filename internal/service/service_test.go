@@ -13,10 +13,12 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"reflect"
 	"testing"
 	"time"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/channel"
+	"github.com/kloudmate/trustorbit-device-agent/internal/read"
 	"github.com/kloudmate/trustorbit-device-agent/internal/region"
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 	"github.com/kloudmate/trustorbit-device-agent/internal/store"
@@ -102,6 +104,8 @@ type world struct {
 	region  *stubRegion
 	now     time.Time
 	reads   report.Reads
+	person  read.PersonValues
+	inputs  []read.Input
 }
 
 func newWorld(t *testing.T) *world {
@@ -129,7 +133,10 @@ func newWorld(t *testing.T) *world {
 		DeviceID:    deviceID,
 		Regions:     []region.Region{{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"}},
 		Client:      region.NewClient(),
-		Read:        func(context.Context) (report.Reads, error) { return w.reads, nil },
+		Read: func(_ context.Context, in read.Input) (read.Output, error) {
+			w.inputs = append(w.inputs, in)
+			return read.Output{Reads: w.reads, Person: w.person}, nil
+		},
 		Now:         func() time.Time { return w.now },
 		DefaultName: "Anna's MacBook",
 		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -490,5 +497,49 @@ func TestNoAnswerHoldsTheTokenOrTheKey(t *testing.T) {
 		if strings.Contains(string(text), secret) {
 			t.Errorf("an answer holds a secret: %s", text)
 		}
+	}
+}
+
+// The read gets the person of the laptop and the kept values, and a change of the person values is
+// stored at once, also when no report is due, so a logoff right after it still reports them.
+func TestPersonValuesAreKeptWhenNoReportIsDue(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	minutes := 5
+	w.person = read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}, PasswordManager: true}
+	w.now = w.now.Add(time.Hour)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 1 {
+		t.Fatalf("%d reports, want 1: the reads did not change", w.region.count())
+	}
+	saved, err := store.New(w.vault).Enrollment()
+	if err != nil || saved == nil || !reflect.DeepEqual(saved.PersonValues, w.person) {
+		t.Fatalf("stored person values %+v %v", saved, err)
+	}
+	w.service.cycle(context.Background(), wakeTick)
+	last := w.inputs[len(w.inputs)-1]
+	if last.Person != "501" || !reflect.DeepEqual(last.Kept, w.person) {
+		t.Errorf("read input %+v", last)
+	}
+}
+
+// The person values belong to one enrollment: a new sign-in starts without them, and the values of
+// a replaced token are never stored over the new one.
+func TestPersonValuesFollowTheEnrollment(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	old := *w.service.enrollment
+	w.person = read.PersonValues{Read: true, PasswordManager: true}
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.enroll(t)
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.PersonValues != (read.PersonValues{}) {
+		t.Fatalf("a new sign-in kept the person values: %+v", saved)
+	}
+	old.PersonValues = w.person
+	old.DeviceToken = "us.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	w.service.keepPersonValues(old)
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.PersonValues != (read.PersonValues{}) {
+		t.Errorf("the values of a replaced token were stored: %+v", saved)
 	}
 }

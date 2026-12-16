@@ -3,7 +3,11 @@ package store
 import (
 	"crypto/rand"
 	"errors"
+	"reflect"
 	"testing"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/read"
+	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 )
 
 type memVault struct {
@@ -117,5 +121,26 @@ func TestVaultFailureIsAnError(t *testing.T) {
 	s := New(&failingVault{})
 	if _, err := s.Enrollment(); err == nil {
 		t.Error("a failed read counted as no token")
+	}
+}
+
+// The person values are kept with the enrollment, so a reboot keeps them, and a dropped token
+// drops them.
+func TestPersonValuesAreKeptWithTheEnrollment(t *testing.T) {
+	s := New(newMemVault())
+	minutes := 10
+	want := read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}, PasswordManager: true}
+	if err := s.SaveEnrollment(Enrollment{DeviceToken: "us.token", LocalAccount: "S-1-5-21-1-2-3-1001", PersonValues: want}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := New(s.vault).Enrollment()
+	if err != nil || got == nil || !reflect.DeepEqual(got.PersonValues, want) {
+		t.Fatalf("person values after a restart %+v %v", got, err)
+	}
+	if err := s.DropEnrollment(); err != nil {
+		t.Fatal(err)
+	}
+	if e, _ := s.Enrollment(); e != nil {
+		t.Errorf("the person values outlived the token: %+v", e)
 	}
 }

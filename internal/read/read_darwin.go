@@ -46,12 +46,12 @@ func ioregUUID(out []byte) (string, error) {
 
 // Read reads the values of the published list. A value that this build does not read stays null,
 // so it goes on notRead.
-func Read(_ context.Context) (report.Reads, error) {
+func Read(_ context.Context, _ Input) (Output, error) {
 	osValue, err := readOS()
 	if err != nil {
-		return report.Reads{}, err
+		return Output{}, err
 	}
-	return report.Reads{OS: osValue}, nil
+	return Output{Reads: report.Reads{OS: osValue}}, nil
 }
 
 func readOS() (report.OS, error) {

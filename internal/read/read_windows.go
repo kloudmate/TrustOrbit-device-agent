@@ -121,14 +121,14 @@ func formatUUID(b []byte, littleEndian bool) string {
 
 // Read reads the values of the published list. A value that cannot be read stays null, so it goes
 // on notRead. Only a failed read of the system fails the whole read.
-func Read(ctx context.Context) (report.Reads, error) {
+func Read(ctx context.Context, _ Input) (Output, error) {
 	osValue, err := readOS()
 	if err != nil {
-		return report.Reads{}, err
+		return Output{}, err
 	}
 	reads, _ := readValues(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}}, personInput{})
 	reads.OS = osValue
-	return reads, nil
+	return Output{Reads: reads}, nil
 }
 
 // systemView holds the sources of the reads, so tests run over recorded answers.

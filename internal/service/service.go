@@ -9,11 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"regexp"
 	"sync"
 	"time"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/channel"
+	"github.com/kloudmate/trustorbit-device-agent/internal/read"
 	"github.com/kloudmate/trustorbit-device-agent/internal/region"
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 	"github.com/kloudmate/trustorbit-device-agent/internal/store"
@@ -46,7 +48,7 @@ type Input struct {
 	DeviceID string
 	Regions  []region.Region
 	Client   *region.Client
-	Read     func(context.Context) (report.Reads, error)
+	Read     func(context.Context, read.Input) (read.Output, error)
 	Now      func() time.Time
 	// DefaultName is the computer name that the person confirms or changes at the sign-in.
 	DefaultName string
@@ -128,13 +130,18 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 	if enrollment == nil || (held && cause != wakeEnrolled) {
 		return
 	}
-	reads, err := s.Read(ctx)
+	out, err := s.Read(ctx, read.Input{Person: enrollment.LocalAccount, Kept: enrollment.PersonValues})
 	if err != nil {
 		s.Logger.Warn("laptop read failed", "cause", "os")
 		return
 	}
+	e := *enrollment
+	if !reflect.DeepEqual(out.Person, e.PersonValues) {
+		e.PersonValues = out.Person
+		s.keepPersonValues(e)
+	}
 	now := s.Now()
-	built, err := report.Build(report.BuildInput{ReadAt: now, AgentVersion: report.AgentVersion, Reads: reads})
+	built, err := report.Build(report.BuildInput{ReadAt: now, AgentVersion: report.AgentVersion, Reads: out.Reads})
 	if err != nil {
 		s.Logger.Error("report not built", "cause", "published_list")
 		return
@@ -144,13 +151,30 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 		s.Logger.Error("report not built", "cause", "encode")
 		return
 	}
-	interval := time.Duration(clampInterval(enrollment.IntervalHours)) * time.Hour
-	due := cause != wakeTick || key != enrollment.LastReadsKey ||
-		enrollment.LastReportAt.IsZero() || now.Sub(enrollment.LastReportAt) >= interval-intervalMargin
+	interval := time.Duration(clampInterval(e.IntervalHours)) * time.Hour
+	due := cause != wakeTick || key != e.LastReadsKey ||
+		e.LastReportAt.IsZero() || now.Sub(e.LastReportAt) >= interval-intervalMargin
 	if !due {
 		return
 	}
-	s.send(ctx, *enrollment, built, key)
+	s.send(ctx, e, built, key)
+}
+
+// keepPersonValues stores the newest values of the person at once, also when no report is due, so
+// a logoff right after this read still reports them.
+func (s *Service) keepPersonValues(e store.Enrollment) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.current(e.DeviceToken) {
+		return
+	}
+	kept := *s.enrollment
+	kept.PersonValues = e.PersonValues
+	if err := s.Store.SaveEnrollment(kept); err != nil {
+		s.Logger.Error("person values not stored", "cause", "store")
+		return
+	}
+	s.enrollment = &kept
 }
 
 func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built report.Report, key string) {
