@@ -538,14 +538,14 @@ func verifySigner(path, rule string) error {
 // cryptProviderSgnr and cryptProviderCert hold the leading fields of CRYPT_PROVIDER_SGNR and
 // CRYPT_PROVIDER_CERT of wintrust.h, up to the ones read here.
 type cryptProviderSgnr struct {
-	size       uint32
-	verifyAsOf windows.Filetime
-	certCount  uint32
-	certChain  *cryptProviderCert
+	_         uint32
+	_         windows.Filetime
+	certCount uint32
+	certChain *cryptProviderCert
 }
 
 type cryptProviderCert struct {
-	size uint32
+	_    uint32
 	cert *windows.CertContext
 }
 

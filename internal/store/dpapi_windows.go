@@ -66,13 +66,8 @@ func ensureFolder(path string) error {
 	}
 	attrs, err := windows.GetFileAttributes(name)
 	if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
-		sd, err := windows.SecurityDescriptorFromString(folderSecurity)
-		if err != nil {
+		if err := makeFolder(name); err != nil {
 			return err
-		}
-		sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
-		if err := windows.CreateDirectory(name, sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			return fmt.Errorf("store folder not made: %w", err)
 		}
 		attrs, err = windows.GetFileAttributes(name)
 	}
@@ -88,6 +83,18 @@ func ensureFolder(path string) error {
 		return fmt.Errorf("store folder security not read: %w", err)
 	}
 	return checkFolderSecurity(sd)
+}
+
+func makeFolder(name *uint16) error {
+	sd, err := windows.SecurityDescriptorFromString(folderSecurity)
+	if err != nil {
+		return err
+	}
+	sa := &windows.SecurityAttributes{Length: uint32(unsafe.Sizeof(windows.SecurityAttributes{})), SecurityDescriptor: sd}
+	if err := windows.CreateDirectory(name, sa); err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
+		return fmt.Errorf("store folder not made: %w", err)
+	}
+	return nil
 }
 
 // fileDeleteChild is FILE_DELETE_CHILD, which x/sys/windows does not name.
