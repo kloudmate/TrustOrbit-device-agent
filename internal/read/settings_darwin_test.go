@@ -13,6 +13,9 @@ import (
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 )
 
+// askNow asks for the password at once when the screen saver starts or the display sleeps.
+const askNow = `<key>askForPassword</key><true/><key>askForPasswordDelay</key><integer>0</integer>`
+
 const (
 	recordedUUID = "8E3C9B6A-2F41-5D7E-9A10-3B5C7D9E1F20"
 	annaHome     = "/Users/anna"
@@ -73,8 +76,7 @@ func app(bundleID string) *fstest.MapFile {
 func newRecordedMac() *recordedMac {
 	return &recordedMac{
 		files: fstest.MapFS{
-			strings.TrimPrefix(byHostPath, "/"):                                      plist(`<key>idleTime</key><integer>300</integer><key>moduleDict</key><dict><key>moduleName</key><string>Flurry</string></dict>`),
-			strings.TrimPrefix(userLockPath, "/"):                                    plist(`<key>askForPassword</key><integer>1</integer><key>askForPasswordDelay</key><real>0.0</real>`),
+			strings.TrimPrefix(byHostPath, "/"):                                      plist(`<key>idleTime</key><integer>300</integer><key>askForPassword</key><integer>1</integer><key>askForPasswordDelay</key><real>0.0</real><key>moduleDict</key><dict><key>moduleName</key><string>Flurry</string></dict>`),
 			strings.TrimPrefix(updatePath, "/"):                                      plist(`<key>AutomaticCheckEnabled</key><true/><key>AutomaticallyInstallMacOSUpdates</key><true/><key>LastSuccessfulDate</key><date>2026-12-01T09:00:00Z</date>`),
 			"Applications/Safari.app/Contents/Info.plist":                            app("com.apple.Safari"),
 			"Applications/Bitwarden.app/Contents/Info.plist":                         app("com.bitwarden.desktop"),
@@ -273,32 +275,45 @@ func TestScreenLock(t *testing.T) {
 	}{
 		{"the shorter of idle time and the longest display sleep", func(*recordedMac) {}, lockAfter(5)},
 		{"the delay is added and rounded up", func(m *recordedMac) {
-			m.files[fsPath(userLockPath)] = plist(`<key>askForPassword</key><true/><key>askForPasswordDelay</key><integer>5</integer>`)
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>300</integer><key>askForPassword</key><true/><key>askForPasswordDelay</key><integer>5</integer>`)
 		}, lockAfter(6)},
 		{"the display sleep when it is shorter", func(m *recordedMac) {
-			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>1800</integer>`)
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>1800</integer>` + askNow)
 		}, lockAfter(10)},
 		{"no password asked is off", func(m *recordedMac) {
-			m.files[fsPath(userLockPath)] = plist(`<key>askForPassword</key><integer>0</integer>`)
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>300</integer><key>askForPassword</key><integer>0</integer>`)
 		}, lockOff},
 		{"no askForPassword held is null", func(m *recordedMac) {
-			m.files[fsPath(userLockPath)] = plist(`<key>askForPasswordDelay</key><integer>0</integer>`)
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>300</integer><key>askForPasswordDelay</key><integer>0</integer>`)
 		}, nil},
 		{"no delay held is null", func(m *recordedMac) {
-			m.files[fsPath(userLockPath)] = plist(`<key>askForPassword</key><true/>`)
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>300</integer><key>askForPassword</key><true/>`)
 		}, nil},
 		{"no idle time held is null", func(m *recordedMac) {
+			m.files[fsPath(byHostPath)] = plist(askNow)
+		}, nil},
+		{"no ByHost preferences is null", func(m *recordedMac) {
 			delete(m.files, fsPath(byHostPath))
 		}, nil},
+		{"the plain preferences of the person are not read", func(m *recordedMac) {
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>300</integer>`)
+			m.files[fsPath(userLockPath)] = plist(askNow)
+		}, nil},
 		{"an idle time of never takes the display sleep", func(m *recordedMac) {
-			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>0</integer>`)
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>0</integer>` + askNow)
 		}, lockAfter(10)},
+		{"a negative idle time is not held", func(m *recordedMac) {
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>-1</integer>` + askNow)
+		}, nil},
+		{"a negative delay is not held", func(m *recordedMac) {
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>300</integer><key>askForPassword</key><true/><key>askForPasswordDelay</key><integer>-5</integer>`)
+		}, nil},
 		{"a display sleep of never on one source takes the idle time", func(m *recordedMac) {
-			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>1800</integer>`)
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>1800</integer>` + askNow)
 			m.commands["/usr/bin/pmset -g custom"] = recordedCommand{result: commandResult{stdout: []byte(strings.Replace(pmsetCustom, "displaysleep         10", "displaysleep         0", 1))}}
 		}, lockAfter(30)},
 		{"no idle time and no display sleep is off", func(m *recordedMac) {
-			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>0</integer>`)
+			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><integer>0</integer>` + askNow)
 			m.commands["/usr/bin/pmset -g custom"] = recordedCommand{result: commandResult{stdout: []byte(" displaysleep 0\n")}}
 		}, lockOff},
 		{"the managed profile of the person wins", func(m *recordedMac) {
@@ -318,14 +333,24 @@ func TestScreenLock(t *testing.T) {
 		{"no hardware UUID is null", func(m *recordedMac) { m.uuid = "" }, nil},
 		{"a failed hardware UUID read is null", func(m *recordedMac) { m.uuidErr = errors.New("ioreg failed") }, nil},
 		{"an unreadable preference is null", func(m *recordedMac) { m.unreadable[byHostPath] = true }, nil},
+		{"an unreadable managed profile is null, whatever the lower sources hold", func(m *recordedMac) {
+			m.files[managedMachine] = plist(``)
+			m.unreadable["/"+managedMachine] = true
+		}, nil},
+		{"a binary preference that plutil cannot convert is null", func(m *recordedMac) {
+			m.files[fsPath(byHostPath)] = &fstest.MapFile{Data: []byte("bplist00")}
+		}, nil},
 		{"a value of another type is null", func(m *recordedMac) {
 			m.files[fsPath(byHostPath)] = plist(`<key>idleTime</key><string>300</string>`)
 		}, nil},
 		{"a broken preference is null", func(m *recordedMac) {
-			m.files[fsPath(userLockPath)] = &fstest.MapFile{Data: []byte(`<?xml version="1.0"?><plist><dict><key>askForPassword</key>`)}
+			m.files[fsPath(byHostPath)] = &fstest.MapFile{Data: []byte(`<?xml version="1.0"?><plist><dict><key>askForPassword</key>`)}
 		}, nil},
 		{"a failed pmset is null", func(m *recordedMac) {
 			m.commands["/usr/bin/pmset -g custom"] = recordedCommand{result: commandResult{exit: 1}}
+		}, nil},
+		{"a pmset that exits with an error after its output is null", func(m *recordedMac) {
+			m.commands["/usr/bin/pmset -g custom"] = recordedCommand{result: commandResult{stdout: []byte(pmsetCustom), exit: 1}}
 		}, nil},
 		{"pmset with no display sleep is null", func(m *recordedMac) {
 			m.commands["/usr/bin/pmset -g custom"] = recordedCommand{result: commandResult{stdout: []byte("AC Power:\n sleep 1\n")}}
@@ -343,6 +368,9 @@ func TestScreenLock(t *testing.T) {
 		c.change(m)
 		if got := screenLock(context.Background(), m, "501"); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %s, want %s", c.name, lockText(got), lockText(c.want))
+		}
+		if c.name == "a full managed profile needs no hardware UUID" && m.uuidReads != 0 {
+			t.Errorf("%s: the hardware UUID was read", c.name)
 		}
 	}
 }
@@ -443,6 +471,14 @@ func TestListedAppInstalled(t *testing.T) {
 		{"an unreadable Info.plist does not hide a find", passwordManagers, func(m *recordedMac) {
 			m.unreadable["/Applications/Safari.app/Contents/Info.plist"] = true
 		}, boolOf(true)},
+		{"an unlistable folder of macOS is passed over", antivirus, func(m *recordedMac) {
+			delete(m.files, "Library/Application Support/Microsoft/Defender.app/Contents/Info.plist")
+			m.files["Library/Application Support/com.apple.TCC/TCC.db"] = &fstest.MapFile{}
+			m.unreadable["/Library/Application Support/com.apple.TCC"] = true
+		}, boolOf(false)},
+		{"a listed ID whose Info.plist plutil cannot convert is null", passwordManagers, func(m *recordedMac) {
+			m.files["Applications/Bitwarden.app/Contents/Info.plist"] = &fstest.MapFile{Data: []byte("bplist00 com.bitwarden.desktop")}
+		}, nil},
 		{"an unreadable root is null", antivirus, func(m *recordedMac) {
 			delete(m.files, "Library/Application Support/Microsoft/Defender.app/Contents/Info.plist")
 			m.unreadable["/Library/Application Support"] = true
@@ -460,6 +496,17 @@ func TestListedAppInstalled(t *testing.T) {
 		if got := listedAppInstalled(context.Background(), m, c.search); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A search stopped by the end of its context has not read each folder, so no find is null.
+func TestCancelledAppSearchIsNull(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	m := newRecordedMac()
+	delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
+	if got := listedAppInstalled(ctx, m, appSearch{roots: []string{"/Applications"}, products: PasswordManagers}); got != nil {
+		t.Errorf("a cancelled search gave %v", *got)
 	}
 }
 

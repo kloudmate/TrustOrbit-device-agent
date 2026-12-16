@@ -99,7 +99,8 @@ func (p lockPreferences) complete() bool {
 }
 
 // screenLock reads the lock of the person's own screen saver. A managed profile wins key by key
-// over the person's preferences. A key that no source holds is not a value, so the lock is null.
+// over the ByHost preferences of the person. A key that no source holds is not a value, so the
+// lock is null.
 func screenLock(ctx context.Context, sys macSystem, person string) *report.ScreenLock {
 	if !uidPattern.MatchString(person) {
 		return nil
@@ -108,7 +109,7 @@ func screenLock(ctx context.Context, sys macSystem, person string) *report.Scree
 	if err != nil || !accountNamePattern.MatchString(account.name) || !filepath.IsAbs(account.home) {
 		return nil
 	}
-	preferences := filepath.Join(account.home, "Library", "Preferences")
+	byHost := filepath.Join(account.home, "Library", "Preferences", "ByHost")
 	sources := []func() (string, error){
 		func() (string, error) {
 			return filepath.Join(managedPreferences, account.name, screenSaverDomain+".plist"), nil
@@ -119,9 +120,8 @@ func screenLock(ctx context.Context, sys macSystem, person string) *report.Scree
 			if err != nil || uuid == "" {
 				return "", errors.New("no hardware UUID names the ByHost preferences")
 			}
-			return filepath.Join(preferences, "ByHost", screenSaverDomain+"."+uuid+".plist"), nil
+			return filepath.Join(byHost, screenSaverDomain+"."+uuid+".plist"), nil
 		},
-		func() (string, error) { return filepath.Join(preferences, screenSaverDomain+".plist"), nil },
 	}
 	var prefs lockPreferences
 	for _, source := range sources {
@@ -318,6 +318,11 @@ func listedAppInstalled(ctx context.Context, sys macSystem, search appSearch) *b
 				return false
 			}
 			path := filepath.Join(dir, entry.Name())
+			// The folders of macOS itself hold no listed app, and some of them only a process with
+			// Full Disk Access can list.
+			if strings.HasPrefix(entry.Name(), "com.apple.") {
+				continue
+			}
 			if strings.HasSuffix(entry.Name(), ".app") {
 				found, err := listedBundle(ctx, sys, path, ids)
 				if err != nil {
