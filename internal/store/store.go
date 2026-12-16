@@ -11,6 +11,8 @@ import (
 	"io"
 	"math/big"
 	"time"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/read"
 )
 
 // Item names one secret of the store.
@@ -49,11 +51,14 @@ type Enrollment struct {
 	LaptopID         string `json:"laptopId"`
 	LaptopName       string `json:"laptopName"`
 	// LocalAccount is the local account that signed the laptop in: a uid on macOS, a SID on Windows.
-	LocalAccount  string    `json:"localAccount"`
-	IntervalHours int       `json:"intervalHours"`
-	LatestVersion string    `json:"latestVersion"`
-	LastReportAt  time.Time `json:"lastReportAt"`
-	LastReadsKey  string    `json:"lastReadsKey"`
+	LocalAccount string `json:"localAccount"`
+	// PersonValues are the last values read from the settings of that account. They belong to the
+	// enrollment, so a new sign-in never carries the values of another person.
+	PersonValues  read.PersonValues `json:"personValues"`
+	IntervalHours int               `json:"intervalHours"`
+	LatestVersion string            `json:"latestVersion"`
+	LastReportAt  time.Time         `json:"lastReportAt"`
+	LastReadsKey  string            `json:"lastReadsKey"`
 }
 
 // Identity is what the service keeps for the life of the install.

@@ -119,14 +119,50 @@ func formatUUID(b []byte, littleEndian bool) string {
 	return fmt.Sprintf("%X-%X-%X-%X-%X", u[0:4], u[4:6], u[6:8], u[8:10], u[10:16])
 }
 
-// Read reads the values of the published list. A value that this build does not read stays null,
-// so it goes on notRead.
-func Read(_ context.Context) (report.Reads, error) {
+// Read reads the values of the published list. A value that cannot be read stays null, so it goes
+// on notRead. Only a failed read of the system fails the whole read.
+func Read(ctx context.Context, in Input) (Output, error) {
 	osValue, err := readOS()
 	if err != nil {
-		return report.Reads{}, err
+		return Output{}, err
 	}
-	return report.Reads{OS: osValue}, nil
+	out := readOutput(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}}, in)
+	out.Reads.OS = osValue
+	return out, nil
+}
+
+// readOutput maps the person values of the shared contract to the reads of the person logic and
+// back. It leaves the OS to Read.
+func readOutput(ctx context.Context, sys systemView, in Input) Output {
+	person := personInput{
+		person: in.Person,
+		kept:   personValues{read: in.Kept.Read, screenLock: in.Kept.ScreenLock, passwordManager: in.Kept.PasswordManager},
+	}
+	reads, kept := readValues(ctx, sys, person)
+	return Output{
+		Reads:  reads,
+		Person: PersonValues{Read: kept.read, ScreenLock: kept.screenLock, PasswordManager: kept.passwordManager},
+	}
+}
+
+// systemView holds the sources of the reads, so tests run over recorded answers.
+type systemView struct {
+	registry registryView
+	wmi      wmiView
+}
+
+// readValues reads each value of the published list but the system, and gives the values of the
+// person to keep.
+func readValues(ctx context.Context, sys systemView, in personInput) (report.Reads, personValues) {
+	settings := readSettings(sys.registry, in)
+	diskEncryption, antivirus := readWMI(ctx, sys.wmi)
+	return report.Reads{
+		DiskEncryption:  diskEncryption,
+		ScreenLock:      settings.screenLock,
+		AutoUpdates:     settings.autoUpdates,
+		Antivirus:       antivirus,
+		PasswordManager: settings.passwordManager,
+	}, settings.person
 }
 
 // versionValues are the values of HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion that make

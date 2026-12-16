@@ -1,0 +1,414 @@
+package read
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"math"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/report"
+)
+
+const (
+	// maxPlistBytes bounds each property list. Real ones are a few KiB.
+	maxPlistBytes = 1 << 20
+	// maxAppEntries bounds the folder entries that the search of listed apps visits.
+	maxAppEntries = 5000
+	// appDepth is how deep the search of listed apps goes: an app at the top of a folder, or one
+	// folder down, as vendors install theirs.
+	appDepth = 2
+)
+
+// macSystem holds the sources of the reads, so tests run over recorded answers.
+type macSystem interface {
+	// command runs a program by its absolute path. An error is a program that did not run or did not
+	// end in time. A program that ran gives its exit code.
+	command(ctx context.Context, path string, args ...string) (commandResult, error)
+	// readFile reads at most limit bytes, and fails past them. A missing file gives fs.ErrNotExist.
+	readFile(path string, limit int64) ([]byte, error)
+	readDir(path string) ([]fs.DirEntry, error)
+	account(uid string) (macAccount, error)
+	// hardwareUUID names the ByHost preferences. It is empty when the Mac holds none.
+	hardwareUUID(ctx context.Context) (string, error)
+}
+
+type commandResult struct {
+	stdout []byte
+	exit   int
+}
+
+// macAccount is the local account that signed the laptop in.
+type macAccount struct {
+	name string
+	home string
+}
+
+const (
+	managedPreferences = "/Library/Managed Preferences"
+	screenSaverDomain  = "com.apple.screensaver"
+	softwareUpdate     = "com.apple.SoftwareUpdate"
+)
+
+var (
+	uidPattern         = regexp.MustCompile(`^[0-9]{1,10}$`)
+	accountNamePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$`)
+)
+
+func readValues(ctx context.Context, sys macSystem, person string) report.Reads {
+	return report.Reads{
+		DiskEncryption:  diskEncryption(ctx, sys),
+		ScreenLock:      screenLock(ctx, sys, person),
+		AutoUpdates:     autoUpdates(ctx, sys),
+		Antivirus:       listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus}),
+		PasswordManager: listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: PasswordManagers}),
+	}
+}
+
+// diskEncryption reads FileVault. fdesetup isactive exits 0 when it is on and 1 when it is off. Any
+// other end is not a value.
+func diskEncryption(ctx context.Context, sys macSystem) *bool {
+	out, err := sys.command(ctx, "/usr/bin/fdesetup", "isactive")
+	if err != nil {
+		return nil
+	}
+	switch out.exit {
+	case 0:
+		return boolOf(true)
+	case 1:
+		return boolOf(false)
+	}
+	return nil
+}
+
+// lockPreferences are the screen saver keys, each nil until a source holds it.
+type lockPreferences struct {
+	idleSeconds  *float64
+	askPassword  *bool
+	delaySeconds *float64
+}
+
+func (p lockPreferences) complete() bool {
+	return p.idleSeconds != nil && p.askPassword != nil && p.delaySeconds != nil
+}
+
+// screenLock reads the lock of the person's own screen saver. A managed profile wins key by key
+// over the ByHost preferences of the person. A key that no source holds is not a value, so the
+// lock is null.
+func screenLock(ctx context.Context, sys macSystem, person string) *report.ScreenLock {
+	if !uidPattern.MatchString(person) {
+		return nil
+	}
+	account, err := sys.account(person)
+	if err != nil || !accountNamePattern.MatchString(account.name) || !filepath.IsAbs(account.home) {
+		return nil
+	}
+	byHost := filepath.Join(account.home, "Library", "Preferences", "ByHost")
+	sources := []func() (string, error){
+		func() (string, error) {
+			return filepath.Join(managedPreferences, account.name, screenSaverDomain+".plist"), nil
+		},
+		func() (string, error) { return filepath.Join(managedPreferences, screenSaverDomain+".plist"), nil },
+		func() (string, error) {
+			uuid, err := sys.hardwareUUID(ctx)
+			if err != nil || uuid == "" {
+				return "", errors.New("no hardware UUID names the ByHost preferences")
+			}
+			return filepath.Join(byHost, screenSaverDomain+"."+uuid+".plist"), nil
+		},
+	}
+	var prefs lockPreferences
+	for _, source := range sources {
+		if prefs.complete() {
+			break
+		}
+		path, err := source()
+		if err != nil {
+			return nil
+		}
+		dict, err := readPlist(ctx, sys, path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil || prefs.take(dict) != nil {
+			return nil
+		}
+	}
+	if prefs.askPassword == nil {
+		return nil
+	}
+	if !*prefs.askPassword {
+		return &report.ScreenLock{On: false}
+	}
+	if !prefs.complete() {
+		return nil
+	}
+	displaySeconds, err := displaySleepSeconds(ctx, sys)
+	if err != nil {
+		return nil
+	}
+	idle := shorterIdle(*prefs.idleSeconds, displaySeconds)
+	if idle == 0 {
+		// Neither the screen saver nor the display sleep ever starts, so no idle lock comes.
+		return &report.ScreenLock{On: false}
+	}
+	minutes := int(math.Ceil((idle + *prefs.delaySeconds) / 60))
+	return &report.ScreenLock{On: true, Minutes: &minutes}
+}
+
+// take keeps each key of the dict that no earlier source held.
+func (p *lockPreferences) take(dict plistDict) error {
+	if p.idleSeconds == nil {
+		n, ok, err := dict.number("idleTime")
+		if err != nil {
+			return err
+		}
+		if ok && n >= 0 {
+			p.idleSeconds = &n
+		}
+	}
+	if p.askPassword == nil {
+		b, ok, err := dict.boolean("askForPassword")
+		if err != nil {
+			return err
+		}
+		if ok {
+			p.askPassword = &b
+		}
+	}
+	if p.delaySeconds == nil {
+		n, ok, err := dict.number("askForPasswordDelay")
+		if err != nil {
+			return err
+		}
+		if ok && n >= 0 {
+			p.delaySeconds = &n
+		}
+	}
+	return nil
+}
+
+// shorterIdle gives the shorter of two idle times in seconds, where 0 is never.
+func shorterIdle(a, b float64) float64 {
+	switch {
+	case a == 0:
+		return b
+	case b == 0:
+		return a
+	}
+	return math.Min(a, b)
+}
+
+var displaySleepPattern = regexp.MustCompile(`^\s+displaysleep\s+([0-9]+)\b`)
+
+// displaySleepSeconds gives the longest display sleep of the power sources of pmset, as the screen
+// stays unlocked longest there. 0 is never, and never is the longest.
+func displaySleepSeconds(ctx context.Context, sys macSystem) (float64, error) {
+	out, err := sys.command(ctx, "/usr/bin/pmset", "-g", "custom")
+	if err != nil {
+		return 0, err
+	}
+	if out.exit != 0 {
+		return 0, fmt.Errorf("pmset exited %d", out.exit)
+	}
+	longest, found := -1, false
+	scanner := bufio.NewScanner(bytes.NewReader(out.stdout))
+	for scanner.Scan() {
+		m := displaySleepPattern.FindStringSubmatch(scanner.Text())
+		if m == nil {
+			continue
+		}
+		minutes, err := strconv.Atoi(m[1])
+		if err != nil {
+			return 0, err
+		}
+		found = true
+		if minutes == 0 {
+			return 0, nil
+		}
+		longest = max(longest, minutes)
+	}
+	if err := scanner.Err(); err != nil {
+		return 0, err
+	}
+	if !found {
+		return 0, errors.New("pmset gave no display sleep")
+	}
+	return float64(longest * 60), nil
+}
+
+// autoUpdates reads the two keys of Software Update. A managed profile wins key by key. One false
+// is off. Both true is on. macOS checks for updates when no source holds AutomaticCheckEnabled, so
+// that absence is on. The default of AutomaticallyInstallMacOSUpdates differs across macOS versions,
+// so its absence, with none false, is not a value.
+func autoUpdates(ctx context.Context, sys macSystem) *bool {
+	const checkKey = "AutomaticCheckEnabled"
+	keys := []string{checkKey, "AutomaticallyInstallMacOSUpdates"}
+	values := map[string]bool{}
+	for _, path := range []string{
+		filepath.Join(managedPreferences, softwareUpdate+".plist"),
+		filepath.Join("/Library/Preferences", softwareUpdate+".plist"),
+	} {
+		dict, err := readPlist(ctx, sys, path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil
+		}
+		for _, key := range keys {
+			if _, held := values[key]; held {
+				continue
+			}
+			on, ok, err := dict.boolean(key)
+			if err != nil {
+				return nil
+			}
+			if ok {
+				values[key] = on
+			}
+		}
+	}
+	if _, held := values[checkKey]; !held {
+		values[checkKey] = true
+	}
+	for _, key := range keys {
+		if on, ok := values[key]; ok && !on {
+			return boolOf(false)
+		}
+	}
+	if len(values) == len(keys) {
+		return boolOf(true)
+	}
+	return nil
+}
+
+type appSearch struct {
+	roots    []string
+	products []Product
+}
+
+// listedAppInstalled tells whether an app of the list is installed, by the CFBundleIdentifier of
+// its Info.plist. One find is a value. No find is a value only once each folder was read within
+// the bound.
+func listedAppInstalled(ctx context.Context, sys macSystem, search appSearch) *bool {
+	ids := map[string]bool{}
+	for _, p := range search.products {
+		for _, id := range p.BundleIDs {
+			ids[id] = true
+		}
+	}
+	visited := 0
+	complete := true
+	var walk func(dir string, depth int) bool
+	walk = func(dir string, depth int) bool {
+		entries, err := sys.readDir(dir)
+		if err != nil {
+			complete = false
+			return false
+		}
+		for _, entry := range entries {
+			if ctx.Err() != nil {
+				complete = false
+				return false
+			}
+			visited++
+			if visited > maxAppEntries {
+				complete = false
+				return false
+			}
+			path := filepath.Join(dir, entry.Name())
+			// The folders of macOS itself hold no listed app, and some of them only a process with
+			// Full Disk Access can list.
+			if strings.HasPrefix(entry.Name(), "com.apple.") {
+				continue
+			}
+			if strings.HasSuffix(entry.Name(), ".app") {
+				found, err := listedBundle(ctx, sys, path, ids)
+				if err != nil {
+					complete = false
+				}
+				if found {
+					return true
+				}
+				continue
+			}
+			if entry.IsDir() && depth < appDepth && walk(path, depth+1) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, root := range search.roots {
+		if walk(root, 1) {
+			return boolOf(true)
+		}
+	}
+	if !complete {
+		return nil
+	}
+	return boolOf(false)
+}
+
+// listedBundle tells whether the app at path has a listed bundle ID. Only an Info.plist that holds
+// a listed ID as text is parsed, so the search runs a conversion for few apps. Each such ID is
+// ASCII, which a binary property list also keeps as plain bytes.
+func listedBundle(ctx context.Context, sys macSystem, app string, ids map[string]bool) (bool, error) {
+	path := filepath.Join(app, "Contents", "Info.plist")
+	data, err := sys.readFile(path, maxPlistBytes)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	mentioned := false
+	for id := range ids {
+		if bytes.Contains(data, []byte(id)) {
+			mentioned = true
+			break
+		}
+	}
+	if !mentioned {
+		return false, nil
+	}
+	dict, err := plistOf(ctx, sys, path, data)
+	if err != nil {
+		return false, err
+	}
+	id, _ := dict.text("CFBundleIdentifier")
+	return ids[id], nil
+}
+
+func readPlist(ctx context.Context, sys macSystem, path string) (plistDict, error) {
+	data, err := sys.readFile(path, maxPlistBytes)
+	if err != nil {
+		return nil, err
+	}
+	return plistOf(ctx, sys, path, data)
+}
+
+// plistOf parses an XML property list as it is, and converts a binary one with plutil first.
+func plistOf(ctx context.Context, sys macSystem, path string, data []byte) (plistDict, error) {
+	if xmlPlist(data) {
+		return parsePlist(data)
+	}
+	out, err := sys.command(ctx, "/usr/bin/plutil", "-convert", "xml1", "-o", "-", path)
+	if err != nil {
+		return nil, err
+	}
+	if out.exit != 0 {
+		return nil, fmt.Errorf("plutil exited %d", out.exit)
+	}
+	return parsePlist(out.stdout)
+}
+
+func boolOf(b bool) *bool {
+	return &b
+}
