@@ -59,7 +59,7 @@ func Read(ctx context.Context, in Input) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
-	reads := readValues(ctx, liveMac{}, in.Person)
+	reads := readValues(ctx, liveMac{}, in)
 	reads.OS = osValue
 	return Output{Reads: reads}, nil
 }
@@ -70,10 +70,22 @@ type liveMac struct{}
 // maxCommandOutput bounds what a program may print. The reads expect a few KiB.
 const maxCommandOutput = 1 << 20
 
-func (liveMac) command(ctx context.Context, path string, args ...string) (commandResult, error) {
+func (m liveMac) command(ctx context.Context, path string, args ...string) (commandResult, error) {
+	return m.run(ctx, program{path: path, args: args})
+}
+
+// program is one run of a program by its absolute path, with its standard input.
+type program struct {
+	path  string
+	args  []string
+	stdin []byte
+}
+
+func (liveMac) run(ctx context.Context, p program) (commandResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := exec.CommandContext(ctx, p.path, p.args...)
+	cmd.Stdin = bytes.NewReader(p.stdin)
 	var out boundedBuffer
 	cmd.Stdout = &out
 	err := cmd.Run()
@@ -102,6 +114,18 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 	return b.buf.Write(p)
 }
 
+// convertPlist runs plutil over the bytes on its standard input.
+func (m liveMac) convertPlist(ctx context.Context, data []byte) ([]byte, error) {
+	out, err := m.run(ctx, program{path: "/usr/bin/plutil", args: []string{"-convert", "xml1", "-o", "-", "-"}, stdin: data})
+	if err != nil {
+		return nil, err
+	}
+	if out.exit != 0 {
+		return nil, fmt.Errorf("plutil exited %d", out.exit)
+	}
+	return out.stdout, nil
+}
+
 // readFile opens without blocking and reads only a regular file, so a pipe that a person puts in
 // their own preferences never holds the service.
 func (liveMac) readFile(path string, limit int64) ([]byte, error) {
@@ -109,20 +133,56 @@ func (liveMac) readFile(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readRegular(f, limit)
+}
+
+// readPersonFile opens each folder from the home down, then the file, with O_NOFOLLOW. So the read
+// as root never follows a link that the person placed, at any level below the home.
+func (liveMac) readPersonFile(file personFile, limit int64) ([]byte, error) {
+	if len(file.rel) == 0 {
+		return nil, errors.New("no file below the home")
+	}
+	dir, err := unix.Open(file.home, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, pathError(file.home, err)
+	}
+	for _, name := range file.rel[:len(file.rel)-1] {
+		next, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		unix.Close(dir)
+		if err != nil {
+			return nil, pathError(name, err)
+		}
+		dir = next
+	}
+	name := file.rel[len(file.rel)-1]
+	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	unix.Close(dir)
+	if err != nil {
+		return nil, pathError(name, err)
+	}
+	return readRegular(os.NewFile(uintptr(fd), name), limit)
+}
+
+// pathError keeps fs.ErrNotExist visible to the caller, and names only the last part of the path.
+func pathError(path string, err error) error {
+	return &fs.PathError{Op: "open", Path: filepath.Base(path), Err: err}
+}
+
+func readRegular(f *os.File, limit int64) ([]byte, error) {
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(f.Name()))
 	}
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))
 	if err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("%s passes its bound", filepath.Base(path))
+		return nil, fmt.Errorf("%s passes its bound", filepath.Base(f.Name()))
 	}
 	return data, nil
 }
