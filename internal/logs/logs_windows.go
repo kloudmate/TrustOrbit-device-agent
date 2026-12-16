@@ -15,13 +15,13 @@ const eventID = 1
 const eventSource = "TrustOrbitAgent"
 
 // New logs to the Application event log under the source of the agent. Both parts share the
-// source. Without the event log the lines go to standard error.
-func New(Part) slog.Handler {
+// source, so each line names its part. Without the event log the lines go to standard error.
+func New(part Part) slog.Handler {
 	log, err := eventlog.Open(eventSource)
 	if err != nil {
-		return &lineHandler{write: func(_ slog.Level, line string) { fmt.Fprintln(os.Stderr, line) }}
+		return partHandler(part, func(_ slog.Level, line string) { fmt.Fprintln(os.Stderr, line) })
 	}
-	return &lineHandler{write: func(level slog.Level, line string) {
+	return partHandler(part, func(level slog.Level, line string) {
 		var err error
 		switch {
 		case level >= slog.LevelError:
@@ -34,5 +34,9 @@ func New(Part) slog.Handler {
 		if err != nil {
 			fmt.Fprintln(os.Stderr, line)
 		}
-	}}
+	})
+}
+
+func partHandler(part Part, write func(slog.Level, string)) *lineHandler {
+	return &lineHandler{write: write, attrs: []slog.Attr{slog.String("part", string(part))}}
 }
