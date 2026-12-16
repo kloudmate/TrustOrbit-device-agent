@@ -1,0 +1,15 @@
+#!/bin/sh
+# Stops a running agent before an upgrade writes over its files.
+set -eu
+
+DAEMON_LABEL=com.kloudmate.trustorbit.agent
+AGENT_LABEL=com.kloudmate.trustorbit.agent.user
+
+if /bin/launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1; then
+	/bin/launchctl bootout "system/$DAEMON_LABEL"
+fi
+for uid in $(/usr/bin/pgrep -x loginwindow | /usr/bin/xargs -n1 /bin/ps -o uid= -p 2>/dev/null); do
+	if /bin/launchctl print "gui/$uid/$AGENT_LABEL" >/dev/null 2>&1; then
+		/bin/launchctl bootout "gui/$uid/$AGENT_LABEL"
+	fi
+done

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+	<title>TrustOrbit Agent</title>
+	<options customize="never" require-scripts="true" hostArchitectures="arm64,x86_64" rootVolumeOnly="true"/>
+	<domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
+	<allowed-os-versions>
+		<os-version min="13.0"/>
+	</allowed-os-versions>
+	<choices-outline>
+		<line choice="agent"/>
+	</choices-outline>
+	<choice id="agent" visible="false">
+		<pkg-ref id="com.kloudmate.trustorbit.agent"/>
+	</choice>
+	<pkg-ref id="com.kloudmate.trustorbit.agent" version="@VERSION@" onConclusion="none">agent.pkg</pkg-ref>
+</installer-gui-script>

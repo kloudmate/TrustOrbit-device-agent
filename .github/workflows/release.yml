@@ -1,0 +1,103 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 45
+    env:
+      API_ORIGIN: ${{ vars.US_API_ORIGIN }}
+      APP_ORIGIN: ${{ vars.US_APP_ORIGIN }}
+      HAS_DEVELOPER_ID: ${{ secrets.APPLE_CERTIFICATES_P12 != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_NOTARY_KEY != '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Version of the tag
+        run: echo "VERSION=${GITHUB_REF_NAME#v}" >>"$GITHUB_ENV"
+      # The Developer ID steps run once KloudMate adds the Apple accounts as secrets of the
+      # environment release. Without them the job builds a test package, signed ad hoc.
+      - name: Import the Developer ID certificates
+        if: env.HAS_DEVELOPER_ID == 'true'
+        env:
+          P12: ${{ secrets.APPLE_CERTIFICATES_P12 }}
+          P12_PASSWORD: ${{ secrets.APPLE_CERTIFICATES_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/release.keychain-db"
+          password=$(/usr/bin/openssl rand -hex 24)
+          printf '%s' "$P12" | /usr/bin/base64 -D >"$RUNNER_TEMP/release.p12"
+          /usr/bin/security create-keychain -p "$password" "$keychain"
+          /usr/bin/security set-keychain-settings -lut 3600 "$keychain"
+          /usr/bin/security unlock-keychain -p "$password" "$keychain"
+          /usr/bin/security import "$RUNNER_TEMP/release.p12" -k "$keychain" -P "$P12_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+          /usr/bin/security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          /usr/bin/security list-keychains -d user -s "$keychain"
+          /bin/rm -f "$RUNNER_TEMP/release.p12"
+      - name: Build the package
+        env:
+          TEAM_ID: ${{ env.HAS_DEVELOPER_ID == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          APPLICATION_IDENTITY: ${{ secrets.APPLE_APPLICATION_IDENTITY }}
+          INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+        run: packaging/macos/build-pkg.sh
+      - name: Notarize and staple
+        if: env.HAS_DEVELOPER_ID == 'true' && env.HAS_NOTARY == 'true'
+        env:
+          NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          printf '%s' "$NOTARY_KEY" >"$RUNNER_TEMP/notary.p8"
+          /usr/bin/xcrun notarytool submit "dist/TrustOrbitAgent-$VERSION.pkg" \
+            --key "$RUNNER_TEMP/notary.p8" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait
+          /bin/rm -f "$RUNNER_TEMP/notary.p8"
+          /usr/bin/xcrun stapler staple "dist/TrustOrbitAgent-$VERSION.pkg"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macos
+          path: dist/TrustOrbitAgent-*.pkg
+          if-no-files-found: error
+
+  publish:
+    needs: [macos]
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cp schema/report-v1.json dist/
+          cd dist && sha256sum -- * >SHA256SUMS
+      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-path: dist/*
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --verify-tag
