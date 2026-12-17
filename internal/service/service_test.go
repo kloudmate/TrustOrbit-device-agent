@@ -25,10 +25,10 @@ import (
 )
 
 const (
-	orgID    = "org_2a3b4c5d6e7f8g"
-	itemID   = "itm_2a3b4c5d6e7f8h"
-	token    = "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
-	deviceID = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+	orgID               = "org_2a3b4c5d6e7f8g"
+	deviceID            = "itm_2a3b4c5d6e7f8h"
+	token               = "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+	hardwareFingerprint = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 )
 
 type memVault struct {
@@ -128,11 +128,11 @@ func newWorld(t *testing.T) *world {
 	}
 	identity.TickSecond = 600
 	w.service, err = New(Input{
-		Store:    st,
-		Identity: identity,
-		DeviceID: deviceID,
-		Regions:  []region.Region{{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"}},
-		Client:   region.NewClient(),
+		Store:               st,
+		Identity:            identity,
+		HardwareFingerprint: hardwareFingerprint,
+		Regions:             []region.Region{{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"}},
+		Client:              region.NewClient(),
 		Read: func(_ context.Context, in read.Input) (read.Output, error) {
 			w.inputs = append(w.inputs, in)
 			return read.Output{Reads: w.reads, Person: w.person}, nil
@@ -155,7 +155,7 @@ func (w *world) enroll(t *testing.T) {
 		DeviceToken:      token,
 		OrganizationID:   orgID,
 		OrganizationName: "Example",
-		ItemID:           itemID,
+		DeviceID:         deviceID,
 		DeviceName:       "Anna's MacBook",
 		IntervalHours:    24,
 		LatestVersion:    "0.1.0",
@@ -321,7 +321,7 @@ func TestNextWake(t *testing.T) {
 	}
 }
 
-// The service signs only the enrollment text, which it builds with its own device ID.
+// The service signs only the enrollment text, which it builds with its own hardware fingerprint.
 func TestSignOnlyTheEnrollmentText(t *testing.T) {
 	w := newWorld(t)
 	hash := strings.Repeat("ab", 32)
@@ -334,7 +334,7 @@ func TestSignOnlyTheEnrollmentText(t *testing.T) {
 		t.Fatalf("signature %q %v", signature, err)
 	}
 	public := w.service.Identity.PrivateKey.Public().(ed25519.PublicKey)
-	text := "trustorbit-enroll:v1:" + orgID + ":" + deviceID + ":" + hash
+	text := "trustorbit-enroll:v1:" + orgID + ":" + hardwareFingerprint + ":" + hash
 	if !ed25519.Verify(public, []byte(text), raw) {
 		t.Error("the signature is not of the enrollment text")
 	}
@@ -359,7 +359,7 @@ func TestStatus(t *testing.T) {
 	if !status.UpdateAvailable || status.LatestVersion != "9.0.0" || status.State != channel.StateReporting {
 		t.Errorf("status %+v", status)
 	}
-	if status.DeviceID != deviceID || status.DeviceName != "Anna's MacBook" || status.LastReportAt != "2026-12-15T10:00:00Z" {
+	if status.HardwareFingerprint != hardwareFingerprint || status.DeviceName != "Anna's MacBook" || status.LastReportAt != "2026-12-15T10:00:00Z" {
 		t.Errorf("status %+v", status)
 	}
 	key, err := base64.RawURLEncoding.DecodeString(status.PublicKey)
@@ -373,12 +373,12 @@ func TestStatus(t *testing.T) {
 }
 
 func TestStoreTokenRefusesBadInput(t *testing.T) {
-	good := channel.TokenRequest{DeviceToken: token, OrganizationID: orgID, OrganizationName: "Example", ItemID: itemID, DeviceName: "Mac", IntervalHours: 24}
+	good := channel.TokenRequest{DeviceToken: token, OrganizationID: orgID, OrganizationName: "Example", DeviceID: deviceID, DeviceName: "Mac", IntervalHours: 24}
 	cases := map[string]func(*channel.TokenRequest){
 		"token of another region":    func(r *channel.TokenRequest) { r.DeviceToken = "eu" + token[2:] },
 		"short token":                func(r *channel.TokenRequest) { r.DeviceToken = "us.short" },
 		"organization off pattern":   func(r *channel.TokenRequest) { r.OrganizationID = "../x" },
-		"device off pattern":         func(r *channel.TokenRequest) { r.ItemID = "itm_0" },
+		"device off pattern":         func(r *channel.TokenRequest) { r.DeviceID = "itm_0" },
 		"long device name":           func(r *channel.TokenRequest) { r.DeviceName = strings.Repeat("a", 65) },
 		"latest version off pattern": func(r *channel.TokenRequest) { r.LatestVersion = "rm -rf" },
 	}
@@ -406,7 +406,7 @@ func TestAnswerOfAnOldTokenKeepsTheNewOne(t *testing.T) {
 	}
 	newToken := "us.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkj"
 	if err := w.service.StoreToken(console, channel.TokenRequest{
-		DeviceToken: newToken, OrganizationID: orgID, OrganizationName: "Example", ItemID: itemID, DeviceName: "Mac", IntervalHours: 24,
+		DeviceToken: newToken, OrganizationID: orgID, OrganizationName: "Example", DeviceID: deviceID, DeviceName: "Mac", IntervalHours: 24,
 	}); err != nil {
 		t.Fatal(err)
 	}

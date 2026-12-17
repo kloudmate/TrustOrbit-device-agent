@@ -43,13 +43,13 @@ const (
 )
 
 type Input struct {
-	Store    *store.Store
-	Identity store.Identity
-	DeviceID string
-	Regions  []region.Region
-	Client   *region.Client
-	Read     func(context.Context, read.Input) (read.Output, error)
-	Now      func() time.Time
+	Store               *store.Store
+	Identity            store.Identity
+	HardwareFingerprint string
+	Regions             []region.Region
+	Client              *region.Client
+	Read                func(context.Context, read.Input) (read.Output, error)
+	Now                 func() time.Time
 	// DefaultName is the computer name that the person confirms or changes at the sign-in.
 	DefaultName string
 	Logger      *slog.Logger
@@ -188,7 +188,7 @@ func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built r
 		Region:         target,
 		DeviceToken:    sent,
 		OrganizationID: enrollment.OrganizationID,
-		ItemID:         enrollment.ItemID,
+		DeviceID:       enrollment.DeviceID,
 		Report:         built,
 	})
 	switch {
@@ -311,10 +311,10 @@ func (s *Service) Status() channel.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	status := channel.Status{
-		State:       s.state,
-		DeviceID:    s.DeviceID,
-		PublicKey:   base64.RawURLEncoding.EncodeToString(s.Identity.PrivateKey.Public().(ed25519.PublicKey)),
-		DefaultName: s.DefaultName,
+		State:               s.state,
+		HardwareFingerprint: s.HardwareFingerprint,
+		PublicKey:           base64.RawURLEncoding.EncodeToString(s.Identity.PrivateKey.Public().(ed25519.PublicKey)),
+		DefaultName:         s.DefaultName,
 	}
 	if e := s.enrollment; e != nil {
 		status.DeviceName = e.DeviceName
@@ -331,13 +331,13 @@ func (s *Service) Status() channel.Status {
 var sessionHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Sign signs the enrollment text of one sign-in. The service builds the text itself, with its own
-// device ID, and signs no other text. So the device key proves this device to the region and to
+// hardware fingerprint, and signs no other text. So the device key proves this device to the region and to
 // nothing else.
 func (s *Service) Sign(req channel.SignRequest) (string, error) {
 	if !region.ValidOrganizationID(req.OrganizationID) || !sessionHashPattern.MatchString(req.SessionHash) {
 		return "", errors.New("sign request off its pattern")
 	}
-	text := "trustorbit-enroll:v1:" + req.OrganizationID + ":" + s.DeviceID + ":" + req.SessionHash
+	text := "trustorbit-enroll:v1:" + req.OrganizationID + ":" + s.HardwareFingerprint + ":" + req.SessionHash
 	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(s.Identity.PrivateKey, []byte(text))), nil
 }
 
@@ -350,7 +350,7 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 	switch {
 	case !ok:
 		return errors.New("device token of no built-in region")
-	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidItemID(req.ItemID):
+	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidDeviceID(req.DeviceID):
 		return errors.New("enrollment IDs off their pattern")
 	case !textWithin(req.DeviceName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
 		return errors.New("enrollment names off their bounds")
@@ -364,7 +364,7 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 		Region:           target.Name,
 		OrganizationID:   req.OrganizationID,
 		OrganizationName: req.OrganizationName,
-		ItemID:           req.ItemID,
+		DeviceID:         req.DeviceID,
 		DeviceName:       req.DeviceName,
 		LocalAccount:     peer.Account,
 		IntervalHours:    clampInterval(req.IntervalHours),

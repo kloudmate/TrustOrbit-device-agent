@@ -48,7 +48,7 @@ func BuiltIn() []Region {
 var (
 	tokenPattern        = regexp.MustCompile(`^([a-z]{2,16})\.[A-Za-z0-9_-]{43}$`)
 	organizationPattern = regexp.MustCompile(`^org_[1-9A-HJ-NP-Za-km-z]{14}$`)
-	itemPattern         = regexp.MustCompile(`^itm_[1-9A-HJ-NP-Za-km-z]{14}$`)
+	devicePattern       = regexp.MustCompile(`^itm_[1-9A-HJ-NP-Za-km-z]{14}$`)
 )
 
 // OfToken finds the region that issued a device token, by the region name before its dot.
@@ -67,7 +67,7 @@ func OfToken(token string, regions []Region) (Region, bool) {
 
 func ValidOrganizationID(id string) bool { return organizationPattern.MatchString(id) }
 
-func ValidItemID(id string) bool { return itemPattern.MatchString(id) }
+func ValidDeviceID(id string) bool { return devicePattern.MatchString(id) }
 
 const (
 	connectTimeout = 10 * time.Second
@@ -104,7 +104,7 @@ type ReportInput struct {
 	Region         Region
 	DeviceToken    string
 	OrganizationID string
-	ItemID         string
+	DeviceID       string
 	Report         report.Report
 }
 
@@ -131,8 +131,8 @@ func (r *Refusal) Error() string {
 
 // SendReport sends one report with the device token of the device.
 func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error) {
-	if !ValidOrganizationID(in.OrganizationID) || !ValidItemID(in.ItemID) {
-		return Answer{}, errors.New("enrollment holds an organization or item ID off its pattern")
+	if !ValidOrganizationID(in.OrganizationID) || !ValidDeviceID(in.DeviceID) {
+		return Answer{}, errors.New("enrollment holds an organization or device ID off its pattern")
 	}
 	body, err := json.Marshal(in.Report)
 	if err != nil {
@@ -142,7 +142,7 @@ func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error)
 		return Answer{}, fmt.Errorf("report of %d bytes passes the limit of the region", len(body))
 	}
 	url := strings.TrimSuffix(in.Region.APIOrigin, "/") +
-		"/organizations/" + in.OrganizationID + "/devices/" + in.ItemID + "/reports"
+		"/organizations/" + in.OrganizationID + "/devices/" + in.DeviceID + "/reports"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return Answer{}, err

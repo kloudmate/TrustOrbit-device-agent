@@ -65,22 +65,22 @@ type TokenRequest struct {
 	DeviceToken      string `json:"deviceToken"`
 	OrganizationID   string `json:"organizationId"`
 	OrganizationName string `json:"organizationName"`
-	ItemID           string `json:"itemId"`
+	DeviceID         string `json:"deviceId"`
 	DeviceName       string `json:"deviceName"`
 	IntervalHours    int    `json:"intervalHours"`
 	LatestVersion    string `json:"latestVersion"`
 }
 
 type Status struct {
-	State            string `json:"state"`
-	DeviceID         string `json:"deviceId"`
-	PublicKey        string `json:"publicKey"`
-	DefaultName      string `json:"defaultName"`
-	DeviceName       string `json:"deviceName"`
-	OrganizationName string `json:"organizationName"`
-	LastReportAt     string `json:"lastReportAt"`
-	UpdateAvailable  bool   `json:"updateAvailable"`
-	LatestVersion    string `json:"latestVersion"`
+	State               string `json:"state"`
+	HardwareFingerprint string `json:"hardwareFingerprint"`
+	PublicKey           string `json:"publicKey"`
+	DefaultName         string `json:"defaultName"`
+	DeviceName          string `json:"deviceName"`
+	OrganizationName    string `json:"organizationName"`
+	LastReportAt        string `json:"lastReportAt"`
+	UpdateAvailable     bool   `json:"updateAvailable"`
+	LatestVersion       string `json:"latestVersion"`
 }
 
 // Answer is the one answer to a request. It never holds the device token or the private key.

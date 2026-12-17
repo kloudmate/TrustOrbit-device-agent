@@ -53,20 +53,20 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return errors.New("hardware UUID not read")
 	}
-	deviceID, err := read.DeviceID(read.DeviceIDInput{UUID: uuid, FallbackPath: read.FallbackIDPath})
+	hardwareFingerprint, err := read.HardwareFingerprint(read.HardwareFingerprintInput{UUID: uuid, FallbackPath: read.FallbackIDPath})
 	if err != nil {
-		return errors.New("device ID not read")
+		return errors.New("hardware fingerprint not read")
 	}
 	s, err := service.New(service.Input{
-		Store:       st,
-		Identity:    identity,
-		DeviceID:    deviceID,
-		Regions:     regions,
-		Client:      region.NewClient(),
-		Read:        read.Read,
-		Now:         time.Now,
-		DefaultName: computerName(),
-		Logger:      logger,
+		Store:               st,
+		Identity:            identity,
+		HardwareFingerprint: hardwareFingerprint,
+		Regions:             regions,
+		Client:              region.NewClient(),
+		Read:                read.Read,
+		Now:                 time.Now,
+		DefaultName:         computerName(),
+		Logger:              logger,
 	})
 	if err != nil {
 		return errors.New("enrollment not loaded")

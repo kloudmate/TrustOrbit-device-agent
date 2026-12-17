@@ -48,7 +48,7 @@ type Enrollment struct {
 	Region           string `json:"region"`
 	OrganizationID   string `json:"organizationId"`
 	OrganizationName string `json:"organizationName"`
-	ItemID           string `json:"itemId"`
+	DeviceID         string `json:"deviceId"`
 	DeviceName       string `json:"deviceName"`
 	// LocalAccount is the local account that signed the device in: a uid on macOS, a SID on Windows.
 	LocalAccount string `json:"localAccount"`

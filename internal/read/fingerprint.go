@@ -1,4 +1,4 @@
-// Package read holds the reads of the device that the service makes: the device ID and the values
+// Package read holds the reads of the device that the service makes: the hardware fingerprint and the values
 // of the published list.
 package read
 
@@ -14,11 +14,11 @@ import (
 	"strings"
 )
 
-const deviceIDPrefix = "trustorbit-device:v1:"
+const fingerprintPrefix = "trustorbit-device:v1:"
 
 var uuidPattern = regexp.MustCompile(`^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$`)
 
-type DeviceIDInput struct {
+type HardwareFingerprintInput struct {
 	// UUID is the hardware UUID of the device, empty when the system holds none. A failed read
 	// never reaches here: the service stops, so one failed read never gives the device a second ID.
 	UUID string
@@ -28,10 +28,10 @@ type DeviceIDInput struct {
 	Random       io.Reader
 }
 
-// DeviceID gives the ID of the device: a SHA-256 of a fixed prefix and the hardware UUID, so a
+// HardwareFingerprint gives the fingerprint of the device: a SHA-256 of a fixed prefix and the hardware UUID, so a
 // reinstall keeps the device and the raw UUID never leaves it. A missing or placeholder UUID gets
 // 32 random bytes, drawn once and kept, so machines with a shared placeholder get IDs of their own.
-func DeviceID(in DeviceIDInput) (string, error) {
+func HardwareFingerprint(in HardwareFingerprintInput) (string, error) {
 	uuid := strings.ToUpper(strings.TrimSpace(in.UUID))
 	if uuidPattern.MatchString(uuid) && !placeholderUUID(uuid) {
 		return hashID(uuid), nil
@@ -44,7 +44,7 @@ func DeviceID(in DeviceIDInput) (string, error) {
 }
 
 func hashID(source string) string {
-	sum := sha256.Sum256([]byte(deviceIDPrefix + source))
+	sum := sha256.Sum256([]byte(fingerprintPrefix + source))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -57,7 +57,7 @@ func fallbackSeed(path string, random io.Reader) (string, error) {
 	if err == nil {
 		seed := strings.TrimSpace(string(text))
 		if !seedPattern.MatchString(seed) {
-			return "", errors.New("the kept device ID file is not 32 bytes of hex")
+			return "", errors.New("the kept hardware fingerprint file is not 32 bytes of hex")
 		}
 		return seed, nil
 	}

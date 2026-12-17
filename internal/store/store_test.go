@@ -52,7 +52,7 @@ func TestEnrollment(t *testing.T) {
 	if e, err := s.Enrollment(); e != nil || err != nil {
 		t.Fatalf("a fresh store gave %v %v", e, err)
 	}
-	want := Enrollment{DeviceToken: "us.token", OrganizationID: "org", ItemID: "itm", LocalAccount: "501", IntervalHours: 24}
+	want := Enrollment{DeviceToken: "us.token", OrganizationID: "org", DeviceID: "itm", LocalAccount: "501", IntervalHours: 24}
 	if err := s.SaveEnrollment(want); err != nil {
 		t.Fatal(err)
 	}
