@@ -347,6 +347,19 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 	if resp, text := tp.do(t, request{method: http.MethodGet, path: tp.path + "style.css"}); resp.StatusCode != http.StatusOK || !strings.Contains(text, "--primary") {
 		t.Errorf("the listener of an ended page answered the stylesheet with %d", resp.StatusCode)
 	}
+	wrongHost := httptest.NewRequest(http.MethodGet, "http://attacker.example.test"+tp.path+"style.css", nil)
+	wrongHostCSS := httptest.NewRecorder()
+	tp.ServeHTTP(wrongHostCSS, wrongHost)
+	if wrongHostCSS.Code != http.StatusForbidden {
+		t.Errorf("after its end the stylesheet of another Host answered %d", wrongHostCSS.Code)
+	}
+	for _, path := range []string{tp.path, tp.path + "?step=1", "/callback?code=c&state=s", tp.path + "page.html"} {
+		other := httptest.NewRecorder()
+		tp.ServeHTTP(other, httptest.NewRequest(http.MethodGet, "http://"+tp.host+path, nil))
+		if other.Code != http.StatusGone {
+			t.Errorf("after its end %s answered %d", path, other.Code)
+		}
+	}
 	tp.advance(Lifetime)
 	expiredCSS := httptest.NewRecorder()
 	tp.ServeHTTP(expiredCSS, httptest.NewRequest(http.MethodGet, "http://"+tp.host+tp.path+"style.css", nil))

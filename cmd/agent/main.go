@@ -220,6 +220,11 @@ func (a *agent) watch(ctx context.Context, page *signin.Page) {
 	}
 	select {
 	case <-page.Done():
+		go func() {
+			if err := <-served; err != nil {
+				a.logger.Error("sign-in page stopped", "cause", "serve")
+			}
+		}()
 	case err := <-served:
 		if err != nil {
 			a.logger.Error("sign-in page stopped", "cause", "serve")

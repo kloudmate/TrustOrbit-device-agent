@@ -359,11 +359,11 @@ var latestVersionPattern = regexp.MustCompile(`^$|^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
 // StoreToken keeps the device token of a new enrollment with the local account of the peer, and
 // reports at once.
 func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error {
-	if cause := tokenRefusal(peer, req, s.Regions); cause != "" {
+	target, cause := tokenRefusal(peer, req, s.Regions)
+	if cause != "" {
 		s.Logger.Warn("device token not stored", "cause", cause)
 		return errors.New("token request refused: " + cause)
 	}
-	target, _ := region.OfToken(req.DeviceToken, s.Regions)
 	e := store.Enrollment{
 		DeviceToken:      req.DeviceToken,
 		Region:           target.Name,
@@ -426,22 +426,22 @@ func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) erro
 	return nil
 }
 
-// tokenRefusal names what is wrong with a token request, or gives empty when nothing is.
-func tokenRefusal(peer channel.Peer, req channel.TokenRequest, regions []region.Region) string {
-	_, ok := region.OfToken(req.DeviceToken, regions)
+// tokenRefusal gives the region of the token, or names what is wrong with the token request.
+func tokenRefusal(peer channel.Peer, req channel.TokenRequest, regions []region.Region) (region.Region, string) {
+	target, ok := region.OfToken(req.DeviceToken, regions)
 	switch {
 	case !ok:
-		return "token_region"
+		return target, "token_region"
 	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidLaptopID(req.LaptopID):
-		return "ids"
+		return target, "ids"
 	case !textWithin(req.LaptopName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
-		return "names"
+		return target, "names"
 	case !latestVersionPattern.MatchString(req.LatestVersion):
-		return "latest_version"
+		return target, "latest_version"
 	case peer.Account == "":
-		return "peer_account"
+		return target, "peer_account"
 	}
-	return ""
+	return target, ""
 }
 
 func textWithin(s string, max int) bool {
