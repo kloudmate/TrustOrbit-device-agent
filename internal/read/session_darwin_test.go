@@ -25,6 +25,8 @@ const (
 	sysadminctl = "/usr/sbin/sysadminctl -screenLock status"
 	idleRead    = "/usr/bin/defaults -currentHost read com.apple.screensaver idleTime"
 	notHeld     = "\nThe domain/default pair of (com.apple.screensaver, idleTime) does not exist\n"
+	// notHeld27 is the answer of defaults on macOS 27.3 for a key that is not held.
+	notHeld27 = "Error: Could not find key 'idleTime' in domain 'com.apple.screensaver'.\n"
 )
 
 func said(text string) recordedCommand {
@@ -42,6 +44,9 @@ func TestSessionScreenLock(t *testing.T) {
 	}{
 		{"a delay and no idle time held", recordedSession{sysadminctl: said(recorded), idleRead: {result: commandResult{stdout: []byte(notHeld), exit: 1}}},
 			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
+		{"a delay and no idle time held, as macOS 27.3 says it", recordedSession{sysadminctl: said(recorded), idleRead: {result: commandResult{stdout: []byte(notHeld27), exit: 1}}},
+			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
+		{"another error of defaults", recordedSession{sysadminctl: said(recorded), idleRead: {result: commandResult{stdout: []byte("Error: Could not read domain\n"), exit: 1}}}, nil},
 		{"a delay and an idle time", recordedSession{sysadminctl: said(recorded), idleRead: said("600\n")},
 			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300), IdleSeconds: seconds(600)}},
 		{"an immediate lock", recordedSession{sysadminctl: said("sysadminctl[1:2] screenLock delay is immediate\n"), idleRead: said("0\n")},

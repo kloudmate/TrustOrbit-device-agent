@@ -23,7 +23,9 @@ var (
 	lockImmediatePattern = regexp.MustCompile(`(?m)\bscreenLock delay is immediate\s*$`)
 	lockOffPattern       = regexp.MustCompile(`(?m)\bscreenLock is off\s*$`)
 	idlePattern          = regexp.MustCompile(`^([0-9]{1,5})\n?$`)
-	notHeldPattern       = regexp.MustCompile(`does not exist`)
+	// defaults names a key that is not held in one of these ways, by macOS version. Any other end
+	// of defaults is a failed read.
+	notHeldPattern = regexp.MustCompile(`does not exist|Could not find key 'idleTime'`)
 )
 
 func sessionScreenLock(ctx context.Context, sys sessionSystem) *SessionLock {
