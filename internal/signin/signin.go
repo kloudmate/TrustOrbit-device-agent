@@ -143,7 +143,8 @@ func (p *Page) Touched() <-chan struct{} { return p.touched }
 // Done closes when the sign-in ends with the token in the service.
 func (p *Page) Done() <-chan struct{} { return p.done }
 
-// Serve serves the page until the context ends, the sign-in ends, or the lifetime passes.
+// Serve serves the page until the context ends or the lifetime passes. After the sign-in ends it
+// serves only the stylesheet, which the end page loads after its own answer.
 func (p *Page) Serve(ctx context.Context) error {
 	server := &http.Server{
 		Handler:           p,
@@ -157,7 +158,6 @@ func (p *Page) Serve(ctx context.Context) error {
 	go func() {
 		select {
 		case <-ctx.Done():
-		case <-p.done:
 		case <-expired.C:
 		}
 		// Shutdown lets the answer of the last step finish, within its bound.
@@ -182,12 +182,13 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The one-time path never goes to the provider in a Referer. A policy of no-referrer would make
 	// the browser send Origin null on the form posts, which the page refuses.
 	h.Set("Referrer-Policy", "same-origin")
+	stylesheet := r.Method == http.MethodGet && r.URL.Path == p.path+"style.css"
 	switch {
-	case p.over():
-		http.Error(w, "This sign-in page has ended.", http.StatusGone)
-		return
 	case r.Host != p.host:
 		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	case p.expired() || (p.ended() && !stylesheet):
+		http.Error(w, "This sign-in page has ended.", http.StatusGone)
 		return
 	case r.Method == http.MethodPost && r.Header.Get("Origin") == "http://"+p.host && r.Header.Get("Sec-Fetch-Site") == "":
 		// Safari before 16.4 sends no Sec-Fetch-Site. The page names the block rather than a bare refusal.
@@ -200,7 +201,7 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == p.path:
 		p.render(r.Context(), w)
-	case r.Method == http.MethodGet && r.URL.Path == p.path+"style.css":
+	case stylesheet:
 		h.Set("Content-Type", "text/css; charset=utf-8")
 		_, _ = w.Write(style)
 	case r.Method == http.MethodGet && r.URL.Path == callbackPath:
@@ -217,12 +218,16 @@ func (p *Page) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *Page) over() bool {
+func (p *Page) ended() bool {
 	select {
 	case <-p.done:
 		return true
 	default:
+		return false
 	}
+}
+
+func (p *Page) expired() bool {
 	return p.in.Now().Sub(p.started) >= Lifetime
 }
 

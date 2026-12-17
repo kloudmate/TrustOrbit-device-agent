@@ -200,7 +200,8 @@ func (a *agent) openSignIn(ctx context.Context) {
 	}
 }
 
-// watch serves the page, names a block when no request reaches it, and forgets it at its end.
+// watch serves the page, names a block when no request reaches it, and forgets it at the end of the
+// sign-in or of the page. An ended page goes on serving its stylesheet until its lifetime passes.
 func (a *agent) watch(ctx context.Context, page *signin.Page) {
 	served := make(chan error, 1)
 	go func() { served <- page.Serve(ctx) }()
@@ -217,8 +218,12 @@ func (a *agent) watch(ctx context.Context, page *signin.Page) {
 	case err := <-served:
 		served <- err
 	}
-	if err := <-served; err != nil {
-		a.logger.Error("sign-in page stopped", "cause", "serve")
+	select {
+	case <-page.Done():
+	case err := <-served:
+		if err != nil {
+			a.logger.Error("sign-in page stopped", "cause", "serve")
+		}
 	}
 	a.mu.Lock()
 	if a.page == page {

@@ -335,6 +335,20 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 	if after.Code != http.StatusGone {
 		t.Errorf("after its end the page answered %d", after.Code)
 	}
+	css := httptest.NewRecorder()
+	tp.ServeHTTP(css, httptest.NewRequest(http.MethodGet, "http://"+tp.host+tp.path+"style.css", nil))
+	if css.Code != http.StatusOK || !strings.Contains(css.Body.String(), "--primary") {
+		t.Errorf("after its end the stylesheet answered %d", css.Code)
+	}
+	if resp, text := tp.do(t, request{method: http.MethodGet, path: tp.path + "style.css"}); resp.StatusCode != http.StatusOK || !strings.Contains(text, "--primary") {
+		t.Errorf("the listener of an ended page answered the stylesheet with %d", resp.StatusCode)
+	}
+	tp.advance(Lifetime)
+	expiredCSS := httptest.NewRecorder()
+	tp.ServeHTTP(expiredCSS, httptest.NewRequest(http.MethodGet, "http://"+tp.host+tp.path+"style.css", nil))
+	if expiredCSS.Code != http.StatusGone {
+		t.Errorf("after 15 minutes the stylesheet answered %d", expiredCSS.Code)
+	}
 	afterPost := httptest.NewRecorder()
 	post := httptest.NewRequest(http.MethodPost, "http://"+tp.host+tp.path+"enroll", strings.NewReader("name=x"))
 	post.Header.Set("Origin", "http://"+tp.host)
