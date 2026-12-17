@@ -40,6 +40,8 @@ const (
 	wakeTick wake = iota
 	wakeRetry
 	wakeEnrolled
+	// wakeSession follows a new session lock. It reports only what a tick would report.
+	wakeSession
 )
 
 type Input struct {
@@ -57,7 +59,8 @@ type Input struct {
 
 type Service struct {
 	Input
-	enrolled chan struct{}
+	enrolled       chan struct{}
+	sessionChanged chan struct{}
 
 	mu         sync.Mutex
 	enrollment *store.Enrollment
@@ -74,7 +77,7 @@ func New(in Input) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{Input: in, enrolled: make(chan struct{}, 1), enrollment: enrollment}
+	s := &Service{Input: in, enrolled: make(chan struct{}, 1), sessionChanged: make(chan struct{}, 1), enrollment: enrollment}
 	s.state = channel.StateNeedsSignIn
 	if enrollment != nil {
 		s.state = channel.StateReporting
@@ -94,6 +97,9 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-s.enrolled:
 			timer.Stop()
 			cause = wakeEnrolled
+		case <-s.sessionChanged:
+			timer.Stop()
+			cause = wakeSession
 		case <-timer.C:
 		}
 		s.cycle(ctx, cause)
@@ -130,7 +136,11 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 	if enrollment == nil || (held && cause != wakeEnrolled) {
 		return
 	}
-	out, err := s.Read(ctx, read.Input{Person: enrollment.LocalAccount, Kept: enrollment.PersonValues})
+	out, err := s.Read(ctx, read.Input{
+		Person:  enrollment.LocalAccount,
+		Kept:    enrollment.PersonValues,
+		Session: enrollment.SessionLock,
+	})
 	if err != nil {
 		s.Logger.Warn("laptop read failed", "cause", "os")
 		return
@@ -152,7 +162,7 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 		return
 	}
 	interval := time.Duration(clampInterval(e.IntervalHours)) * time.Hour
-	due := cause != wakeTick || key != e.LastReadsKey ||
+	due := (cause != wakeTick && cause != wakeSession) || key != e.LastReadsKey ||
 		e.LastReportAt.IsZero() || now.Sub(e.LastReportAt) >= interval-intervalMargin
 	if !due {
 		return
@@ -237,6 +247,8 @@ func (s *Service) accepted(e store.Enrollment) {
 	if !s.current(e.DeviceToken) {
 		return
 	}
+	// The session lock can arrive over the channel while the report is on its way.
+	e.SessionLock = s.enrollment.SessionLock
 	if err := s.Store.SaveEnrollment(e); err != nil {
 		s.Logger.Error("report progress not stored", "cause", "store")
 	}
@@ -318,6 +330,7 @@ func (s *Service) Status() channel.Status {
 	}
 	if e := s.enrollment; e != nil {
 		status.LaptopName = e.LaptopName
+		status.OrganizationID = e.OrganizationID
 		status.OrganizationName = e.OrganizationName
 		status.LatestVersion = e.LatestVersion
 		status.UpdateAvailable = report.Newer(e.LatestVersion, report.AgentVersion)
@@ -346,18 +359,10 @@ var latestVersionPattern = regexp.MustCompile(`^$|^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
 // StoreToken keeps the device token of a new enrollment with the local account of the peer, and
 // reports at once.
 func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error {
-	target, ok := region.OfToken(req.DeviceToken, s.Regions)
-	switch {
-	case !ok:
-		return errors.New("device token of no built-in region")
-	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidLaptopID(req.LaptopID):
-		return errors.New("enrollment IDs off their pattern")
-	case !textWithin(req.LaptopName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
-		return errors.New("enrollment names off their bounds")
-	case !latestVersionPattern.MatchString(req.LatestVersion):
-		return errors.New("latest version off its pattern")
-	case peer.Account == "":
-		return errors.New("peer without an account")
+	target, cause := tokenRefusal(peer, req, s.Regions)
+	if cause != "" {
+		s.Logger.Warn("device token not stored", "cause", cause)
+		return errors.New("token request refused: " + cause)
 	}
 	e := store.Enrollment{
 		DeviceToken:      req.DeviceToken,
@@ -388,6 +393,55 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 	default:
 	}
 	return nil
+}
+
+// KeepSessionLock keeps the screen lock that the user part read in its session, only for the
+// person who signed the laptop in. A value from the session of another account never reaches the
+// report. A new value wakes the service, which reports when it changed the reads.
+func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) error {
+	if !lock.Valid() {
+		return errors.New("session lock off its bounds")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.enrollment == nil:
+		return errors.New("no person signed the laptop in")
+	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
+		return errors.New("the peer is not the person who signed the laptop in")
+	case reflect.DeepEqual(s.enrollment.SessionLock, &lock):
+		return nil
+	}
+	kept := *s.enrollment
+	kept.SessionLock = &lock
+	if err := s.Store.SaveEnrollment(kept); err != nil {
+		s.Logger.Error("session lock not stored", "cause", "store")
+		return err
+	}
+	s.enrollment = &kept
+	select {
+	case s.sessionChanged <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// tokenRefusal gives the region of the token, or names what is wrong with the token request.
+func tokenRefusal(peer channel.Peer, req channel.TokenRequest, regions []region.Region) (region.Region, string) {
+	target, ok := region.OfToken(req.DeviceToken, regions)
+	switch {
+	case !ok:
+		return target, "token_region"
+	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidLaptopID(req.LaptopID):
+		return target, "ids"
+	case !textWithin(req.LaptopName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
+		return target, "names"
+	case !latestVersionPattern.MatchString(req.LatestVersion):
+		return target, "latest_version"
+	case peer.Account == "":
+		return target, "peer_account"
+	}
+	return target, ""
 }
 
 func textWithin(s string, max int) bool {

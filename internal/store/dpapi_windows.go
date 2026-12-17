@@ -25,25 +25,41 @@ const (
 // fails unless the service runs as LocalSystem, and unless SYSTEM owns each folder of the store
 // with a protected ACL that gives no other account a write. The service then stops.
 func Open() (*Store, error) {
-	account, err := processAccount()
+	dir, err := prepare()
 	if err != nil {
 		return nil, err
 	}
+	return New(dpapiVault{dir: dir}), nil
+}
+
+// Prepare makes the folders of the store, or checks the ones that exist, under the same rule as
+// Open. The installer runs it as LocalSystem, so a folder that a person made first, or a reparse
+// point in its place, fails the install rather than the first start of the service.
+func Prepare() error {
+	_, err := prepare()
+	return err
+}
+
+func prepare() (string, error) {
+	account, err := processAccount()
+	if err != nil {
+		return "", err
+	}
 	if account != sidSystem {
-		return nil, errNotLocalSystem
+		return "", errNotLocalSystem
 	}
 	programData, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	dir := programData
 	for _, name := range []string{"TrustOrbit", "agent"} {
 		dir = filepath.Join(dir, name)
 		if err := ensureFolder(dir); err != nil {
-			return nil, err
+			return "", err
 		}
 	}
-	return New(dpapiVault{dir: dir}), nil
+	return dir, nil
 }
 
 var errNotLocalSystem = errors.New("the token store needs LocalSystem")

@@ -62,7 +62,9 @@ Use `staticcheck` at the version that `.github/workflows/ci.yml` pins:
 go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 ```
 
-Test builds are not signed. Release installers are signed: with an Apple Developer ID and notarized on macOS, and with a code signing certificate on Windows.
+The macOS installer is built on a Mac with `packaging/macos/build-pkg.sh`, which takes `VERSION`, `API_ORIGIN` and `APP_ORIGIN` from the environment. `packaging/macos/uninstall.sh`, run with `sudo`, removes the agent.
+
+Test builds are not signed with a release identity: on macOS they are signed ad hoc with the hardened runtime. Release installers are signed: with an Apple Developer ID and notarized on macOS, and with a code signing certificate on Windows.
 
 ## Report a security fault
 

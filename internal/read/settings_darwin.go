@@ -33,6 +33,11 @@ type macSystem interface {
 	command(ctx context.Context, path string, args ...string) (commandResult, error)
 	// readFile reads at most limit bytes, and fails past them. A missing file gives fs.ErrNotExist.
 	readFile(path string, limit int64) ([]byte, error)
+	// readPersonFile reads a file under the home of a person as readFile does, and follows no link
+	// on the way: the person owns each folder below the home and could point it anywhere.
+	readPersonFile(file personFile, limit int64) ([]byte, error)
+	// convertPlist converts a binary property list to XML, from its bytes.
+	convertPlist(ctx context.Context, data []byte) ([]byte, error)
 	readDir(path string) ([]fs.DirEntry, error)
 	account(uid string) (macAccount, error)
 	// hardwareUUID names the ByHost preferences. It is empty when the Mac holds none.
@@ -42,6 +47,17 @@ type macSystem interface {
 type commandResult struct {
 	stdout []byte
 	exit   int
+}
+
+// personFile names a file below the home of a person.
+type personFile struct {
+	home string
+	// rel is the path below the home, in its folders.
+	rel []string
+}
+
+func (f personFile) path() string {
+	return filepath.Join(append([]string{f.home}, f.rel...)...)
 }
 
 // macAccount is the local account that signed the laptop in.
@@ -61,10 +77,10 @@ var (
 	accountNamePattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,254}$`)
 )
 
-func readValues(ctx context.Context, sys macSystem, person string) report.Reads {
+func readValues(ctx context.Context, sys macSystem, in Input) report.Reads {
 	return report.Reads{
 		DiskEncryption:  diskEncryption(ctx, sys),
-		ScreenLock:      screenLock(ctx, sys, person),
+		ScreenLock:      screenLock(ctx, sys, in),
 		AutoUpdates:     autoUpdates(ctx, sys),
 		Antivirus:       listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus}),
 		PasswordManager: listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: PasswordManagers}),
@@ -94,44 +110,47 @@ type lockPreferences struct {
 	delaySeconds *float64
 }
 
+// defaultIdleSeconds is the idle time of the screen saver of macOS when no source holds one.
+const defaultIdleSeconds = 20 * 60
+
+func (p lockPreferences) empty() bool {
+	return p.idleSeconds == nil && p.askPassword == nil && p.delaySeconds == nil
+}
+
+// takeSession keeps each key of the session lock that no earlier source held.
+func (p *lockPreferences) takeSession(l SessionLock) {
+	if p.idleSeconds == nil {
+		p.idleSeconds = l.IdleSeconds
+	}
+	if p.askPassword == nil {
+		p.askPassword = l.AskForPassword
+	}
+	if p.delaySeconds == nil {
+		p.delaySeconds = l.DelaySeconds
+	}
+}
+
 func (p lockPreferences) complete() bool {
 	return p.idleSeconds != nil && p.askPassword != nil && p.delaySeconds != nil
 }
 
 // screenLock reads the lock of the person's own screen saver. A managed profile wins key by key
-// over the ByHost preferences of the person. A key that no source holds is not a value, so the
-// lock is null.
-func screenLock(ctx context.Context, sys macSystem, person string) *report.ScreenLock {
-	if !uidPattern.MatchString(person) {
+// over the person's sources. While the managed profiles hold none of the keys, the lock that the
+// user part read in the person's session comes next, then the ByHost preferences of the person. A
+// key that no source holds is not a value, so the lock is null.
+func screenLock(ctx context.Context, sys macSystem, in Input) *report.ScreenLock {
+	if !uidPattern.MatchString(in.Person) {
 		return nil
 	}
-	account, err := sys.account(person)
+	account, err := sys.account(in.Person)
 	if err != nil || !accountNamePattern.MatchString(account.name) || !filepath.IsAbs(account.home) {
 		return nil
 	}
-	byHost := filepath.Join(account.home, "Library", "Preferences", "ByHost")
-	sources := []func() (string, error){
-		func() (string, error) {
-			return filepath.Join(managedPreferences, account.name, screenSaverDomain+".plist"), nil
-		},
-		func() (string, error) { return filepath.Join(managedPreferences, screenSaverDomain+".plist"), nil },
-		func() (string, error) {
-			uuid, err := sys.hardwareUUID(ctx)
-			if err != nil || uuid == "" {
-				return "", errors.New("no hardware UUID names the ByHost preferences")
-			}
-			return filepath.Join(byHost, screenSaverDomain+"."+uuid+".plist"), nil
-		},
-	}
 	var prefs lockPreferences
-	for _, source := range sources {
-		if prefs.complete() {
-			break
-		}
-		path, err := source()
-		if err != nil {
-			return nil
-		}
+	for _, path := range []string{
+		filepath.Join(managedPreferences, account.name, screenSaverDomain+".plist"),
+		filepath.Join(managedPreferences, screenSaverDomain+".plist"),
+	} {
 		dict, err := readPlist(ctx, sys, path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -139,6 +158,33 @@ func screenLock(ctx context.Context, sys macSystem, person string) *report.Scree
 		if err != nil || prefs.take(dict) != nil {
 			return nil
 		}
+	}
+	fromSession := prefs.empty() && in.Session != nil
+	if fromSession {
+		prefs.takeSession(*in.Session)
+	}
+	if !prefs.complete() {
+		uuid, err := sys.hardwareUUID(ctx)
+		if err != nil || uuid == "" {
+			return nil
+		}
+		byHost := personFile{home: account.home, rel: []string{"Library", "Preferences", "ByHost", screenSaverDomain + "." + uuid + ".plist"}}
+		data, err := sys.readPersonFile(byHost, maxPlistBytes)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+		case err != nil:
+			return nil
+		default:
+			dict, err := plistOf(ctx, sys, data)
+			if err != nil || prefs.take(dict) != nil {
+				return nil
+			}
+		}
+	}
+	if fromSession && prefs.idleSeconds == nil {
+		// macOS starts the screen saver after its default idle time when the person never set one.
+		idle := float64(defaultIdleSeconds)
+		prefs.idleSeconds = &idle
 	}
 	if prefs.askPassword == nil {
 		return nil
@@ -378,7 +424,7 @@ func listedBundle(ctx context.Context, sys macSystem, app string, ids map[string
 	if !mentioned {
 		return false, nil
 	}
-	dict, err := plistOf(ctx, sys, path, data)
+	dict, err := plistOf(ctx, sys, data)
 	if err != nil {
 		return false, err
 	}
@@ -391,22 +437,20 @@ func readPlist(ctx context.Context, sys macSystem, path string) (plistDict, erro
 	if err != nil {
 		return nil, err
 	}
-	return plistOf(ctx, sys, path, data)
+	return plistOf(ctx, sys, data)
 }
 
-// plistOf parses an XML property list as it is, and converts a binary one with plutil first.
-func plistOf(ctx context.Context, sys macSystem, path string, data []byte) (plistDict, error) {
+// plistOf parses an XML property list as it is, and converts a binary one first. The conversion
+// takes the bytes already read, so it opens no path again.
+func plistOf(ctx context.Context, sys macSystem, data []byte) (plistDict, error) {
 	if xmlPlist(data) {
 		return parsePlist(data)
 	}
-	out, err := sys.command(ctx, "/usr/bin/plutil", "-convert", "xml1", "-o", "-", path)
+	converted, err := sys.convertPlist(ctx, data)
 	if err != nil {
 		return nil, err
 	}
-	if out.exit != 0 {
-		return nil, fmt.Errorf("plutil exited %d", out.exit)
-	}
-	return parsePlist(out.stdout)
+	return parsePlist(converted)
 }
 
 func boolOf(b bool) *bool {

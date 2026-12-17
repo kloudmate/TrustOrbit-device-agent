@@ -359,7 +359,7 @@ func TestStatus(t *testing.T) {
 	if !status.UpdateAvailable || status.LatestVersion != "9.0.0" || status.State != channel.StateReporting {
 		t.Errorf("status %+v", status)
 	}
-	if status.DeviceID != deviceID || status.LaptopName != "Anna's MacBook" || status.LastReportAt != "2026-12-15T10:00:00Z" {
+	if status.DeviceID != deviceID || status.LaptopName != "Anna's MacBook" || status.OrganizationID != orgID || status.LastReportAt != "2026-12-15T10:00:00Z" {
 		t.Errorf("status %+v", status)
 	}
 	key, err := base64.RawURLEncoding.DecodeString(status.PublicKey)
@@ -541,5 +541,125 @@ func TestPersonValuesFollowTheEnrollment(t *testing.T) {
 	w.service.keepPersonValues(old)
 	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.PersonValues != (read.PersonValues{}) {
 		t.Errorf("the values of a replaced token were stored: %+v", saved)
+	}
+}
+
+// The service keeps a session lock only from the person who signed the laptop in, stores it with
+// the enrollment, and passes it to the next read.
+func TestSessionLockOnlyFromTheSignedInPerson(t *testing.T) {
+	w := newWorld(t)
+	on, delay := true, 300.0
+	lock := read.SessionLock{AskForPassword: &on, DelaySeconds: &delay}
+	if err := w.service.KeepSessionLock(console, lock); err == nil {
+		t.Error("a session lock was kept before the sign-in")
+	}
+	w.enroll(t)
+	other := console
+	other.Account, other.ConsoleAccount = "502", "502"
+	if err := w.service.KeepSessionLock(other, lock); err == nil {
+		t.Error("the session lock of another account was kept")
+	}
+	if err := w.service.KeepSessionLock(channel.Peer{}, lock); err == nil {
+		t.Error("a peer with no account was kept")
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.SessionLock != nil {
+		t.Fatalf("stored %+v", saved)
+	}
+	if err := w.service.KeepSessionLock(console, lock); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.SessionLock, &lock) {
+		t.Fatalf("stored %+v", saved)
+	}
+	w.service.cycle(context.Background(), wakeEnrolled)
+	if last := w.inputs[len(w.inputs)-1]; !reflect.DeepEqual(last.Session, &lock) {
+		t.Errorf("read input %+v", last)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.SessionLock, &lock) {
+		t.Errorf("the accepted report dropped the session lock: %+v", saved)
+	}
+	w.enroll(t)
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.SessionLock != nil {
+		t.Errorf("a new sign-in kept the session lock: %+v", saved)
+	}
+}
+
+func TestSessionLockOffItsBoundsIsRefused(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	for _, seconds := range []float64{-1, 86401, 1.5} {
+		n := seconds
+		if err := w.service.KeepSessionLock(console, read.SessionLock{IdleSeconds: &n}); err == nil {
+			t.Errorf("idle %v kept", seconds)
+		}
+		if err := w.service.KeepSessionLock(console, read.SessionLock{DelaySeconds: &n}); err == nil {
+			t.Errorf("delay %v kept", seconds)
+		}
+	}
+}
+
+// A session lock that arrives while a report is on its way stays with the enrollment.
+func TestSessionLockDuringAReport(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	before := *w.service.enrollment
+	on := true
+	lock := read.SessionLock{AskForPassword: &on}
+	if err := w.service.KeepSessionLock(console, lock); err != nil {
+		t.Fatal(err)
+	}
+	before.LastReportAt = w.now
+	w.service.accepted(before)
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.SessionLock, &lock) || saved.LastReportAt != w.now {
+		t.Errorf("stored %+v", saved)
+	}
+}
+
+// A new session lock wakes the service, which reports only when the reads changed.
+func TestNewSessionLockWakesTheService(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	on := true
+	if err := w.service.KeepSessionLock(console, read.SessionLock{AskForPassword: &on}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.service.sessionChanged:
+	default:
+		t.Fatal("a new session lock did not wake the service")
+	}
+	w.service.cycle(context.Background(), wakeSession)
+	if w.region.count() != 1 {
+		t.Fatalf("%d reports with unchanged reads, want 1", w.region.count())
+	}
+	minutes := 5
+	w.reads.ScreenLock = &report.ScreenLock{On: true, Minutes: &minutes}
+	w.service.cycle(context.Background(), wakeSession)
+	if w.region.count() != 2 {
+		t.Fatalf("%d reports after a changed lock, want 2", w.region.count())
+	}
+	if err := w.service.KeepSessionLock(console, read.SessionLock{AskForPassword: &on}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.service.sessionChanged:
+		t.Error("the same session lock woke the service again")
+	default:
+	}
+}
+
+// A refused token request logs its cause, and never the token.
+func TestRefusedTokenLogsItsCause(t *testing.T) {
+	w := newWorld(t)
+	var lines strings.Builder
+	w.service.Logger = slog.New(slog.NewTextHandler(&lines, nil))
+	short := "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO"
+	err := w.service.StoreToken(console, channel.TokenRequest{DeviceToken: short, OrganizationID: orgID, OrganizationName: "Example", LaptopID: laptopID, LaptopName: "Anna's MacBook"})
+	if err == nil {
+		t.Fatal("a token off its pattern was stored")
+	}
+	if !strings.Contains(lines.String(), "cause=token_region") || strings.Contains(lines.String(), short[3:]) {
+		t.Errorf("log %q", lines.String())
 	}
 }

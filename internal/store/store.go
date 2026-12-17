@@ -54,7 +54,9 @@ type Enrollment struct {
 	LocalAccount string `json:"localAccount"`
 	// PersonValues are the last values read from the settings of that account. They belong to the
 	// enrollment, so a new sign-in never carries the values of another person.
-	PersonValues  read.PersonValues `json:"personValues"`
+	PersonValues read.PersonValues `json:"personValues"`
+	// SessionLock is the screen lock that the user part last read in the session of that account.
+	SessionLock   *read.SessionLock `json:"sessionLock,omitempty"`
 	IntervalHours int               `json:"intervalHours"`
 	LatestVersion string            `json:"latestVersion"`
 	LastReportAt  time.Time         `json:"lastReportAt"`

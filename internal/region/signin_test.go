@@ -1,0 +1,142 @@
+package region
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/report"
+)
+
+const signInAnswer = `{"sessionToken":"session-token","expiresAt":"2026-12-16T10:10:00.000Z","organization":{"id":"` + orgID + `","name":"Example"},"person":{"name":"Anna","email":"anna@example.test"}}`
+
+type signInCall struct {
+	method, path, authorization, origin string
+	body                                map[string]any
+}
+
+// stubSignIn answers each call with the status and body of its path.
+func stubSignIn(t *testing.T, answers map[string]struct {
+	status int
+	body   string
+}) (Region, *[]signInCall) {
+	t.Helper()
+	var calls []signInCall
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := signInCall{method: r.Method, path: r.URL.Path, authorization: r.Header.Get("Authorization"), origin: r.Header.Get("Origin")}
+		text, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(text, &c.body)
+		calls = append(calls, c)
+		a, ok := answers[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(a.status)
+		_, _ = io.WriteString(w, a.body)
+	}))
+	t.Cleanup(server.Close)
+	return Region{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"}, &calls
+}
+
+type answerOf = struct {
+	status int
+	body   string
+}
+
+func TestSignInCalls(t *testing.T) {
+	r, calls := stubSignIn(t, map[string]answerOf{
+		"/sign-in/providers":                          {200, `{"providers":["google","microsoft","Bad One"]}`},
+		"/agent/sign-in/sso":                          {200, `{"authorizationUrl":"https://accounts.example.test/auth?x=1"}`},
+		"/agent/sign-in/token":                        {200, signInAnswer},
+		"/agent/sign-in/code":                         {202, `{"nextCodeAt":"2026-12-16T10:01:00.000Z"}`},
+		"/agent/sign-in/code/verify":                  {200, signInAnswer},
+		"/organizations/" + orgID + "/laptops/enroll": {200, `{"laptopId":"` + laptopID + `","organizationId":"` + orgID + `","deviceToken":"` + token + `","intervalHours":24,"latestVersion":"0.2.0"}`},
+	})
+	c, ctx := NewClient(), context.Background()
+	providers, err := c.Providers(ctx, r)
+	if err != nil || len(providers) != 2 {
+		t.Errorf("providers %v %v", providers, err)
+	}
+	address, err := c.StartSSO(ctx, SSOStart{Region: r, Provider: "google", Port: 50123, State: "state", CodeChallenge: "challenge"})
+	if err != nil || address != "https://accounts.example.test/auth?x=1" {
+		t.Errorf("sso %q %v", address, err)
+	}
+	if in, err := c.TradeCode(ctx, CodeTrade{Region: r, Code: "code", CodeVerifier: "verifier", Port: 50123}); err != nil || in.SessionToken != "session-token" || in.Organization.ID != orgID || in.Person.Name != "Anna" {
+		t.Errorf("trade %+v %v", in, err)
+	}
+	if err := c.RequestCode(ctx, r, "anna@example.test"); err != nil {
+		t.Errorf("code %v", err)
+	}
+	if in, err := c.VerifyCode(ctx, r, "anna@example.test", "123456"); err != nil || in.SessionToken != "session-token" {
+		t.Errorf("verify %+v %v", in, err)
+	}
+	enrolled, err := c.Enroll(ctx, EnrollInput{Region: r, SessionToken: "session-token", Organization: orgID, DeviceID: "d", PublicKey: "k", Proof: "p", Name: "Anna's MacBook",
+		OS: report.OS{Family: report.MacOS, Version: "14.5", Build: "23F79", Arch: report.ARM64}, AgentVersion: "0.1.0", Move: true})
+	if err != nil || enrolled.LaptopID != laptopID || enrolled.DeviceToken != token || enrolled.LatestVersion != "0.2.0" {
+		t.Errorf("enroll %+v %v", enrolled, err)
+	}
+	for _, call := range *calls {
+		if call.origin != "https://app.example.test" {
+			t.Errorf("%s without the app origin", call.path)
+		}
+		want := ""
+		if call.path == "/organizations/"+orgID+"/laptops/enroll" {
+			want = "Bearer session-token"
+		}
+		if call.authorization != want {
+			t.Errorf("%s carried authorization %q", call.path, call.authorization)
+		}
+	}
+	sso := (*calls)[1].body
+	if sso["codeChallengeMethod"] != "S256" || sso["port"] != float64(50123) || sso["email"] != nil {
+		t.Errorf("sso body %v", sso)
+	}
+	enroll := (*calls)[5].body
+	if enroll["move"] != true || enroll["os"].(map[string]any)["edition"] != nil || len(enroll) != 7 {
+		t.Errorf("enroll body %v", enroll)
+	}
+}
+
+func TestSignInRefusesBadAnswers(t *testing.T) {
+	c, ctx := NewClient(), context.Background()
+	for name, body := range map[string]string{
+		"an address that is not https": `{"authorizationUrl":"javascript:alert(1)"}`,
+		"a plain http address":         `{"authorizationUrl":"http://accounts.example.test/auth"}`,
+	} {
+		r, _ := stubSignIn(t, map[string]answerOf{"/agent/sign-in/sso": {200, body}})
+		if _, err := c.StartSSO(ctx, SSOStart{Region: r, Provider: "google"}); err == nil {
+			t.Errorf("%s was taken", name)
+		}
+	}
+	for name, body := range map[string]string{
+		"no session":                  `{"sessionToken":"","organization":{"id":"` + orgID + `"}}`,
+		"an organization off pattern": `{"sessionToken":"s","organization":{"id":"org_1"}}`,
+	} {
+		r, _ := stubSignIn(t, map[string]answerOf{"/agent/sign-in/code/verify": {200, body}})
+		if _, err := c.VerifyCode(ctx, r, "a@example.test", "123456"); err == nil {
+			t.Errorf("%s was taken", name)
+		}
+	}
+	r, _ := stubSignIn(t, map[string]answerOf{"/organizations/" + orgID + "/laptops/enroll": {200, `{"laptopId":"` + laptopID + `","organizationId":"org_2a3b4c5d6e7f8x","deviceToken":"t"}`}})
+	if _, err := c.Enroll(ctx, EnrollInput{Region: r, Organization: orgID}); err == nil {
+		t.Error("an enrollment of another organization was taken")
+	}
+}
+
+func TestRefusalCode(t *testing.T) {
+	r, _ := stubSignIn(t, map[string]answerOf{
+		"/organizations/" + orgID + "/laptops/enroll": {409, `{"error":{"code":"refused","reason":"move_needs_confirmation"}}`},
+		"/agent/sign-in/code/verify":                  {401, `{"error":{"code":"unauthenticated"}}`},
+	})
+	c, ctx := NewClient(), context.Background()
+	if _, err := c.Enroll(ctx, EnrollInput{Region: r, Organization: orgID}); RefusalCode(err) != "move_needs_confirmation" {
+		t.Errorf("enroll refusal %v", err)
+	}
+	if _, err := c.VerifyCode(ctx, r, "a@example.test", "1"); RefusalCode(err) != "unauthenticated" {
+		t.Errorf("verify refusal %v", err)
+	}
+}

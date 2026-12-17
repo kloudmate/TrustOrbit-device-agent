@@ -14,6 +14,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/read"
 )
 
 const (
@@ -29,6 +31,9 @@ const (
 	KindStatus = "status"
 	KindSign   = "sign"
 	KindToken  = "token"
+	// KindSessionLock hands the screen lock that the user part read in the person's session to the
+	// service. Only macOS sends it.
+	KindSessionLock = "sessionLock"
 )
 
 // The refusals of the service. None of them says why a peer was rejected.
@@ -47,10 +52,21 @@ const (
 	StateClock       = "clock"
 )
 
+// Refusal is an answer of the service with an error: the service answered, and refused.
+type Refusal struct {
+	Code string
+}
+
+func (r *Refusal) Error() string {
+	return "the service refused: " + r.Code
+}
+
 type Request struct {
 	Kind  string        `json:"kind"`
 	Sign  *SignRequest  `json:"sign,omitempty"`
 	Token *TokenRequest `json:"token,omitempty"`
+	// SessionLock goes with KindSessionLock.
+	SessionLock *read.SessionLock `json:"sessionLock,omitempty"`
 }
 
 // SignRequest asks the service to sign the enrollment text of one sign-in with the device key.
@@ -77,6 +93,7 @@ type Status struct {
 	PublicKey        string `json:"publicKey"`
 	DefaultName      string `json:"defaultName"`
 	LaptopName       string `json:"laptopName"`
+	OrganizationID   string `json:"organizationId"`
 	OrganizationName string `json:"organizationName"`
 	LastReportAt     string `json:"lastReportAt"`
 	UpdateAvailable  bool   `json:"updateAvailable"`
@@ -89,6 +106,7 @@ type Answer struct {
 	Status    *Status `json:"status,omitempty"`
 	Signature string  `json:"signature,omitempty"`
 	Stored    bool    `json:"stored,omitempty"`
+	Kept      bool    `json:"kept,omitempty"`
 }
 
 // Peer is what the system says about the process at the other end of a connection. The process
@@ -154,6 +172,9 @@ type Handler interface {
 	Status() Status
 	Sign(SignRequest) (string, error)
 	StoreToken(peer Peer, token TokenRequest) error
+	// KeepSessionLock keeps the screen lock of the session of the peer. It refuses a peer that is not
+	// the person who signed the laptop in.
+	KeepSessionLock(peer Peer, lock read.SessionLock) error
 }
 
 type ServeInput struct {
@@ -232,24 +253,29 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 		in.Logger.Warn("channel peer rejected", "cause", err.Error())
 		return Answer{Error: ErrorPeerRejected}
 	}
-	if readErr != nil {
+	if readErr != nil || !req.wellFormed() {
 		return Answer{Error: ErrorBadRequest}
 	}
-	switch {
-	case req.Kind == KindStatus && req.Sign == nil && req.Token == nil:
+	switch req.Kind {
+	case KindStatus:
 		status := in.Handler.Status()
 		return Answer{Status: &status}
-	case req.Kind == KindSign && req.Sign != nil && req.Token == nil:
+	case KindSign:
 		signature, err := in.Handler.Sign(*req.Sign)
 		if err != nil {
 			return Answer{Error: ErrorBadRequest}
 		}
 		return Answer{Signature: signature}
-	case req.Kind == KindToken && req.Token != nil && req.Sign == nil:
+	case KindToken:
 		if err := in.Handler.StoreToken(peer, *req.Token); err != nil {
 			return Answer{Error: ErrorFailed}
 		}
 		return Answer{Stored: true}
+	case KindSessionLock:
+		if err := in.Handler.KeepSessionLock(peer, *req.SessionLock); err != nil {
+			return Answer{Error: ErrorBadRequest}
+		}
+		return Answer{Kept: true}
 	}
 	return Answer{Error: ErrorBadRequest}
 }
@@ -270,6 +296,17 @@ func ReadLine(reader *bufio.Reader) ([]byte, error) {
 			return nil, err
 		}
 	}
+}
+
+// wellFormed tells whether the request carries the one body of its kind and no other.
+func (r Request) wellFormed() bool {
+	bodies := map[string]bool{KindSign: r.Sign != nil, KindToken: r.Token != nil, KindSessionLock: r.SessionLock != nil}
+	for kind, set := range bodies {
+		if set != (kind == r.Kind) {
+			return false
+		}
+	}
+	return true
 }
 
 func readRequest(reader *bufio.Reader) (Request, error) {

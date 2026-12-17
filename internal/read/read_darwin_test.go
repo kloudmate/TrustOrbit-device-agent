@@ -2,6 +2,8 @@ package read
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -84,5 +86,48 @@ func TestCommandIsBounded(t *testing.T) {
 	}
 	if _, err := (liveMac{}).command(context.Background(), "/usr/bin/false-"+strings.Repeat("x", 8)); err == nil {
 		t.Error("a missing program gave a result")
+	}
+}
+
+// The root read never follows a link that the person placed below their home: not at the file, and
+// not at a folder on the way.
+func TestPersonFileFollowsNoLink(t *testing.T) {
+	home := t.TempDir()
+	byHost := filepath.Join(home, "Library", "Preferences", "ByHost")
+	if err := os.MkdirAll(byHost, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	elsewhere := t.TempDir()
+	secret := filepath.Join(elsewhere, "secret.plist")
+	if err := os.WriteFile(secret, []byte("<plist/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(byHost, "own.plist"), []byte("<plist/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(byHost, "link.plist")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(home, "Library", "Preferences", "LinkedHost")); err != nil {
+		t.Fatal(err)
+	}
+	file := func(rel ...string) personFile {
+		return personFile{home: home, rel: append([]string{"Library", "Preferences"}, rel...)}
+	}
+	if data, err := (liveMac{}).readPersonFile(file("ByHost", "own.plist"), maxPlistBytes); err != nil || string(data) != "<plist/>" {
+		t.Errorf("own file gave %q %v", data, err)
+	}
+	for name, f := range map[string]personFile{
+		"a link at the file":       file("ByHost", "link.plist"),
+		"a link at a folder":       file("LinkedHost", "secret.plist"),
+		"a link at the home":       {home: filepath.Join(home, "Library", "Preferences", "LinkedHost"), rel: []string{"secret.plist"}},
+		"a folder in place of one": file("ByHost"),
+	} {
+		if _, err := (liveMac{}).readPersonFile(f, maxPlistBytes); err == nil {
+			t.Errorf("%s was followed", name)
+		}
+	}
+	if _, err := (liveMac{}).readPersonFile(file("ByHost", "none.plist"), maxPlistBytes); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing file gave %v, want not exist", err)
 	}
 }

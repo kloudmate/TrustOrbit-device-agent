@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows/svc"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/store"
 )
 
 // serviceName is the name under which the installer registers the service.
@@ -17,8 +19,12 @@ const serviceName = "TrustOrbitAgent"
 const stopWait = 15 * time.Second
 
 // runService runs under the service control manager as LocalSystem. Started from a shell, it runs
-// in place until Ctrl+C.
+// in place until Ctrl+C. Started by the installer with the name of an install step, it runs only
+// that step.
 func runService(serve func(context.Context) error) error {
+	if step, ok := installStep(os.Args[1:]); ok {
+		return step()
+	}
 	inService, err := svc.IsWindowsService()
 	if err != nil {
 		return err
@@ -33,6 +39,16 @@ func runService(serve func(context.Context) error) error {
 		return err
 	}
 	return h.err
+}
+
+// installStep gives the step that the arguments name. The service control manager starts the
+// service with none. The installer runs "prepare" as LocalSystem before it starts the service, so a
+// store folder that breaks the rule of the store fails the install.
+func installStep(args []string) (func() error, bool) {
+	if len(args) == 1 && args[0] == "prepare" {
+		return store.Prepare, true
+	}
+	return nil, false
 }
 
 type serviceHandler struct {
