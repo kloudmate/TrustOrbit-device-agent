@@ -9,7 +9,7 @@ import (
 )
 
 // readAccess opens each key for reading only, in the 64-bit view, so the agent never changes a
-// setting of the laptop.
+// setting of the device.
 const readAccess = registry.QUERY_VALUE | registry.ENUMERATE_SUB_KEYS | registry.WOW64_64KEY
 
 // maxStringValue bounds one text value, since a program of the person can write any size.

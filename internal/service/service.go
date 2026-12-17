@@ -29,7 +29,7 @@ const (
 	// The agent reports at the interval minus this margin, so a tick at the same second never misses
 	// the interval by the latency of the last call.
 	intervalMargin = 5 * time.Minute
-	// MaxNameLength bounds the name of a laptop.
+	// MaxNameLength bounds the name of a device.
 	MaxNameLength = 64
 )
 
@@ -45,13 +45,13 @@ const (
 )
 
 type Input struct {
-	Store    *store.Store
-	Identity store.Identity
-	DeviceID string
-	Regions  []region.Region
-	Client   *region.Client
-	Read     func(context.Context, read.Input) (read.Output, error)
-	Now      func() time.Time
+	Store               *store.Store
+	Identity            store.Identity
+	HardwareFingerprint string
+	Regions             []region.Region
+	Client              *region.Client
+	Read                func(context.Context, read.Input) (read.Output, error)
+	Now                 func() time.Time
 	// DefaultName is the computer name that the person confirms or changes at the sign-in.
 	DefaultName string
 	Logger      *slog.Logger
@@ -71,7 +71,7 @@ type Service struct {
 	holdUntil time.Time
 }
 
-// New loads the enrollment of the laptop, if any.
+// New loads the enrollment of the device, if any.
 func New(in Input) (*Service, error) {
 	enrollment, err := in.Store.Enrollment()
 	if err != nil {
@@ -122,7 +122,7 @@ func (s *Service) nextWake() (time.Time, wake) {
 	return tick, wakeTick
 }
 
-// cycle reads the laptop and reports when a report is due: at once after an enrollment, at a retry,
+// cycle reads the device and reports when a report is due: at once after an enrollment, at a retry,
 // when a value changed since the last accepted report, or when that report is at least the
 // interval old.
 func (s *Service) cycle(ctx context.Context, cause wake) {
@@ -142,7 +142,7 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 		Session: enrollment.SessionLock,
 	})
 	if err != nil {
-		s.Logger.Warn("laptop read failed", "cause", "os")
+		s.Logger.Warn("device read failed", "cause", "os")
 		return
 	}
 	e := *enrollment
@@ -198,7 +198,7 @@ func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built r
 		Region:         target,
 		DeviceToken:    sent,
 		OrganizationID: enrollment.OrganizationID,
-		LaptopID:       enrollment.LaptopID,
+		DeviceID:       enrollment.DeviceID,
 		Report:         built,
 	})
 	switch {
@@ -323,13 +323,13 @@ func (s *Service) Status() channel.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	status := channel.Status{
-		State:       s.state,
-		DeviceID:    s.DeviceID,
-		PublicKey:   base64.RawURLEncoding.EncodeToString(s.Identity.PrivateKey.Public().(ed25519.PublicKey)),
-		DefaultName: s.DefaultName,
+		State:               s.state,
+		HardwareFingerprint: s.HardwareFingerprint,
+		PublicKey:           base64.RawURLEncoding.EncodeToString(s.Identity.PrivateKey.Public().(ed25519.PublicKey)),
+		DefaultName:         s.DefaultName,
 	}
 	if e := s.enrollment; e != nil {
-		status.LaptopName = e.LaptopName
+		status.DeviceName = e.DeviceName
 		status.OrganizationID = e.OrganizationID
 		status.OrganizationName = e.OrganizationName
 		status.LatestVersion = e.LatestVersion
@@ -344,13 +344,13 @@ func (s *Service) Status() channel.Status {
 var sessionHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // Sign signs the enrollment text of one sign-in. The service builds the text itself, with its own
-// device ID, and signs no other text. So the device key proves this laptop to the region and to
+// hardware fingerprint, and signs no other text. So the device key proves this device to the region and to
 // nothing else.
 func (s *Service) Sign(req channel.SignRequest) (string, error) {
 	if !region.ValidOrganizationID(req.OrganizationID) || !sessionHashPattern.MatchString(req.SessionHash) {
 		return "", errors.New("sign request off its pattern")
 	}
-	text := "trustorbit-enroll:v1:" + req.OrganizationID + ":" + s.DeviceID + ":" + req.SessionHash
+	text := "trustorbit-enroll:v1:" + req.OrganizationID + ":" + s.HardwareFingerprint + ":" + req.SessionHash
 	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(s.Identity.PrivateKey, []byte(text))), nil
 }
 
@@ -369,8 +369,8 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 		Region:           target.Name,
 		OrganizationID:   req.OrganizationID,
 		OrganizationName: req.OrganizationName,
-		LaptopID:         req.LaptopID,
-		LaptopName:       req.LaptopName,
+		DeviceID:         req.DeviceID,
+		DeviceName:       req.DeviceName,
 		LocalAccount:     peer.Account,
 		IntervalHours:    clampInterval(req.IntervalHours),
 		LatestVersion:    req.LatestVersion,
@@ -396,7 +396,7 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 }
 
 // KeepSessionLock keeps the screen lock that the user part read in its session, only for the
-// person who signed the laptop in. A value from the session of another account never reaches the
+// person who signed the device in. A value from the session of another account never reaches the
 // report. A new value wakes the service, which reports when it changed the reads.
 func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) error {
 	if !lock.Valid() {
@@ -406,9 +406,9 @@ func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) erro
 	defer s.mu.Unlock()
 	switch {
 	case s.enrollment == nil:
-		return errors.New("no person signed the laptop in")
+		return errors.New("no person signed the device in")
 	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
-		return errors.New("the peer is not the person who signed the laptop in")
+		return errors.New("the peer is not the person who signed the device in")
 	case reflect.DeepEqual(s.enrollment.SessionLock, &lock):
 		return nil
 	}
@@ -432,9 +432,9 @@ func tokenRefusal(peer channel.Peer, req channel.TokenRequest, regions []region.
 	switch {
 	case !ok:
 		return target, "token_region"
-	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidLaptopID(req.LaptopID):
+	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidDeviceID(req.DeviceID):
 		return target, "ids"
-	case !textWithin(req.LaptopName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
+	case !textWithin(req.DeviceName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
 		return target, "names"
 	case !latestVersionPattern.MatchString(req.LatestVersion):
 		return target, "latest_version"

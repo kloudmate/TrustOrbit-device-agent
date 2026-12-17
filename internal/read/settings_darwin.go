@@ -60,7 +60,7 @@ func (f personFile) path() string {
 	return filepath.Join(append([]string{f.home}, f.rel...)...)
 }
 
-// macAccount is the local account that signed the laptop in.
+// macAccount is the local account that signed the device in.
 type macAccount struct {
 	name string
 	home string

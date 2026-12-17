@@ -31,14 +31,14 @@
 <button class="button primary" type="submit">{{t "verify"}}</button>
 </form>
 <form method="post" action="{{.Path}}restart"><button class="link" type="submit">{{t "otherWay"}}</button></form>
-{{else if eq .Step "laptop"}}
-<h1>{{t "laptop"}}</h1>
-<p class="lead">{{t "laptopLead" "person" .Person "email" .PersonEmail "organization" .Organization}}</p>
+{{else if eq .Step "device"}}
+<h1>{{t "device"}}</h1>
+<p class="lead">{{t "deviceLead" "person" .Person "email" .PersonEmail "organization" .Organization}}</p>
 {{if .Message}}<p class="error" role="alert">{{t .Message}}</p>{{end}}
 <form method="post" action="{{.Path}}enroll" class="stack">
-<label for="name">{{t "laptopName"}}</label>
+<label for="name">{{t "deviceName"}}</label>
 <input id="name" name="name" maxlength="64" required value="{{.Name}}">
-<p class="help">{{t "laptopNameHelp"}}</p>
+<p class="help">{{t "deviceNameHelp"}}</p>
 <button class="button primary" type="submit">{{t "enroll"}}</button>
 </form>
 {{else if eq .Step "move"}}

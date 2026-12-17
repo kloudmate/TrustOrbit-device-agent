@@ -54,7 +54,7 @@ func TestSignInCalls(t *testing.T) {
 		"/agent/sign-in/token":                        {200, signInAnswer},
 		"/agent/sign-in/code":                         {202, `{"nextCodeAt":"2026-12-16T10:01:00.000Z"}`},
 		"/agent/sign-in/code/verify":                  {200, signInAnswer},
-		"/organizations/" + orgID + "/laptops/enroll": {200, `{"laptopId":"` + laptopID + `","organizationId":"` + orgID + `","deviceToken":"` + token + `","intervalHours":24,"latestVersion":"0.2.0"}`},
+		"/organizations/" + orgID + "/devices/enroll": {200, `{"deviceId":"` + deviceID + `","organizationId":"` + orgID + `","deviceToken":"` + token + `","intervalHours":24,"latestVersion":"0.2.0"}`},
 	})
 	c, ctx := NewClient(), context.Background()
 	providers, err := c.Providers(ctx, r)
@@ -74,9 +74,9 @@ func TestSignInCalls(t *testing.T) {
 	if in, err := c.VerifyCode(ctx, r, "anna@example.test", "123456"); err != nil || in.SessionToken != "session-token" {
 		t.Errorf("verify %+v %v", in, err)
 	}
-	enrolled, err := c.Enroll(ctx, EnrollInput{Region: r, SessionToken: "session-token", Organization: orgID, DeviceID: "d", PublicKey: "k", Proof: "p", Name: "Anna's MacBook",
+	enrolled, err := c.Enroll(ctx, EnrollInput{Region: r, SessionToken: "session-token", Organization: orgID, HardwareFingerprint: "d", PublicKey: "k", Proof: "p", Name: "Anna's MacBook",
 		OS: report.OS{Family: report.MacOS, Version: "14.5", Build: "23F79", Arch: report.ARM64}, AgentVersion: "0.1.0", Move: true})
-	if err != nil || enrolled.LaptopID != laptopID || enrolled.DeviceToken != token || enrolled.LatestVersion != "0.2.0" {
+	if err != nil || enrolled.DeviceID != deviceID || enrolled.DeviceToken != token || enrolled.LatestVersion != "0.2.0" {
 		t.Errorf("enroll %+v %v", enrolled, err)
 	}
 	for _, call := range *calls {
@@ -84,7 +84,7 @@ func TestSignInCalls(t *testing.T) {
 			t.Errorf("%s without the app origin", call.path)
 		}
 		want := ""
-		if call.path == "/organizations/"+orgID+"/laptops/enroll" {
+		if call.path == "/organizations/"+orgID+"/devices/enroll" {
 			want = "Bearer session-token"
 		}
 		if call.authorization != want {
@@ -96,7 +96,8 @@ func TestSignInCalls(t *testing.T) {
 		t.Errorf("sso body %v", sso)
 	}
 	enroll := (*calls)[5].body
-	if enroll["move"] != true || enroll["os"].(map[string]any)["edition"] != nil || len(enroll) != 7 {
+	if enroll["move"] != true || enroll["os"].(map[string]any)["edition"] != nil || len(enroll) != 7 ||
+		enroll["hardwareFingerprint"] != "d" {
 		t.Errorf("enroll body %v", enroll)
 	}
 }
@@ -121,7 +122,7 @@ func TestSignInRefusesBadAnswers(t *testing.T) {
 			t.Errorf("%s was taken", name)
 		}
 	}
-	r, _ := stubSignIn(t, map[string]answerOf{"/organizations/" + orgID + "/laptops/enroll": {200, `{"laptopId":"` + laptopID + `","organizationId":"org_2a3b4c5d6e7f8x","deviceToken":"t"}`}})
+	r, _ := stubSignIn(t, map[string]answerOf{"/organizations/" + orgID + "/devices/enroll": {200, `{"deviceId":"` + deviceID + `","organizationId":"org_2a3b4c5d6e7f8x","deviceToken":"t"}`}})
 	if _, err := c.Enroll(ctx, EnrollInput{Region: r, Organization: orgID}); err == nil {
 		t.Error("an enrollment of another organization was taken")
 	}
@@ -129,7 +130,7 @@ func TestSignInRefusesBadAnswers(t *testing.T) {
 
 func TestRefusalCode(t *testing.T) {
 	r, _ := stubSignIn(t, map[string]answerOf{
-		"/organizations/" + orgID + "/laptops/enroll": {409, `{"error":{"code":"refused","reason":"move_needs_confirmation"}}`},
+		"/organizations/" + orgID + "/devices/enroll": {409, `{"error":{"code":"refused","reason":"move_needs_confirmation"}}`},
 		"/agent/sign-in/code/verify":                  {401, `{"error":{"code":"unauthenticated"}}`},
 	})
 	c, ctx := NewClient(), context.Background()

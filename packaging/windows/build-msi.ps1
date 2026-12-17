@@ -10,7 +10,7 @@ It needs Go and WiX 5 (the .NET tool `wix`) on the PATH.
 
 This is the test build. It makes a one-time code-signing certificate, signs both binaries
 and both packages with it, writes its public part to dist\, and deletes its key. The signer rule of
-the service names that test identity. A test laptop trusts the certificate as a root of the machine,
+the service names that test identity. A test device trusts the certificate as a root of the machine,
 or the service refuses the user part. OV signing replaces this from the first customer
 release.
 

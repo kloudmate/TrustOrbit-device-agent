@@ -48,22 +48,22 @@ type CodeTrade struct {
 }
 
 type EnrollInput struct {
-	Region       Region
-	SessionToken string
-	Organization string
-	DeviceID     string
-	PublicKey    string
-	Proof        string
-	Name         string
-	OS           report.OS
-	AgentVersion string
-	Move         bool
+	Region              Region
+	SessionToken        string
+	Organization        string
+	HardwareFingerprint string
+	PublicKey           string
+	Proof               string
+	Name                string
+	OS                  report.OS
+	AgentVersion        string
+	Move                bool
 }
 
 // Enrollment is the answer of an enrollment. The device token goes to the service, and to no other
 // place.
 type Enrollment struct {
-	LaptopID       string
+	DeviceID       string
 	OrganizationID string
 	DeviceToken    string
 	IntervalHours  int
@@ -174,36 +174,36 @@ func (c *Client) signIn(ctx context.Context, in call, body any) (SignIn, error) 
 	}, nil
 }
 
-// Enroll enrolls the laptop with the session of host agent.
+// Enroll enrolls the device with the session of host agent.
 func (c *Client) Enroll(ctx context.Context, in EnrollInput) (Enrollment, error) {
 	if !ValidOrganizationID(in.Organization) {
 		return Enrollment{}, errors.New("organization ID off its pattern")
 	}
 	body := map[string]any{
-		"deviceId":     in.DeviceID,
-		"publicKey":    in.PublicKey,
-		"proof":        in.Proof,
-		"name":         in.Name,
-		"os":           in.OS,
-		"agentVersion": in.AgentVersion,
-		"move":         in.Move,
+		"hardwareFingerprint": in.HardwareFingerprint,
+		"publicKey":           in.PublicKey,
+		"proof":               in.Proof,
+		"name":                in.Name,
+		"os":                  in.OS,
+		"agentVersion":        in.AgentVersion,
+		"move":                in.Move,
 	}
 	var answer struct {
-		LaptopID       string `json:"laptopId"`
+		DeviceID       string `json:"deviceId"`
 		OrganizationID string `json:"organizationId"`
 		DeviceToken    string `json:"deviceToken"`
 		IntervalHours  int    `json:"intervalHours"`
 		LatestVersion  string `json:"latestVersion"`
 	}
-	enroll := call{region: in.Region, method: http.MethodPost, path: "/organizations/" + in.Organization + "/laptops/enroll", bearer: in.SessionToken, want: http.StatusOK}
+	enroll := call{region: in.Region, method: http.MethodPost, path: "/organizations/" + in.Organization + "/devices/enroll", bearer: in.SessionToken, want: http.StatusOK}
 	if err := c.callJSON(ctx, enroll, body, &answer); err != nil {
 		return Enrollment{}, err
 	}
-	if !ValidLaptopID(answer.LaptopID) || answer.OrganizationID != in.Organization || answer.DeviceToken == "" || len(answer.DeviceToken) > maxTokenBytes {
+	if !ValidDeviceID(answer.DeviceID) || answer.OrganizationID != in.Organization || answer.DeviceToken == "" || len(answer.DeviceToken) > maxTokenBytes {
 		return Enrollment{}, errors.New("the region gave an enrollment off its pattern")
 	}
 	out := Enrollment{
-		LaptopID:       answer.LaptopID,
+		DeviceID:       answer.DeviceID,
 		OrganizationID: answer.OrganizationID,
 		DeviceToken:    answer.DeviceToken,
 		IntervalHours:  answer.IntervalHours,

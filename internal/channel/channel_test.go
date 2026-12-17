@@ -142,7 +142,7 @@ func (h *fakeHandler) Status() Status {
 	if h.block != nil {
 		<-h.block
 	}
-	return Status{State: StateReporting, DeviceID: strings.Repeat("a", 64), PublicKey: "pk"}
+	return Status{State: StateReporting, HardwareFingerprint: strings.Repeat("a", 64), PublicKey: "pk"}
 }
 
 func (h *fakeHandler) Sign(req SignRequest) (string, error) {

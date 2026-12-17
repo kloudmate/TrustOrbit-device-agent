@@ -70,7 +70,7 @@ type Report struct {
 	NotRead         []string    `json:"notRead"`
 }
 
-// Reads are the values of one read of the laptop. A nil value is one the agent failed to read.
+// Reads are the values of one read of the device. A nil value is one the agent failed to read.
 type Reads struct {
 	OS              OS
 	DiskEncryption  *bool

@@ -1,5 +1,5 @@
 // Package signin is the local page of the user part: the sign-in of the person, the name of the
-// laptop, a move, and the hand-over of the device token to the service. The page talks only to the
+// device, a move, and the hand-over of the device token to the service. The page talks only to the
 // user part, and the user part makes each call to the region.
 package signin
 
@@ -35,7 +35,7 @@ const (
 	secretBytes    = 32
 	maxFormBytes   = 8 << 10
 	maxEmailLength = 254
-	// MaxNameLength bounds the name of a laptop.
+	// MaxNameLength bounds the name of a device.
 	MaxNameLength = 64
 	callTimeout   = 40 * time.Second
 	callbackPath  = "/callback"
@@ -63,7 +63,7 @@ type Input struct {
 	Region  region.Region
 	Calls   Region
 	Service Service
-	// OS is the system of the laptop, which the enrollment names.
+	// OS is the system of the device, which the enrollment names.
 	OS     report.OS
 	Random io.Reader
 	Now    func() time.Time
@@ -75,7 +75,7 @@ type step string
 const (
 	stepSignIn step = "signIn"
 	stepCode   step = "code"
-	stepLaptop step = "laptop"
+	stepDevice step = "device"
 	stepMove   step = "move"
 	stepEnd    step = "end"
 )
@@ -137,7 +137,7 @@ func (p *Page) URL() string {
 }
 
 // Touched closes at the first request that reaches the page. No request means that something on
-// the laptop blocks the loopback listener.
+// the device blocks the loopback listener.
 func (p *Page) Touched() <-chan struct{} { return p.touched }
 
 // Done closes when the sign-in ends with the token in the service.
@@ -373,18 +373,18 @@ func (p *Page) verifyCode(ctx context.Context, code string) {
 func (p *Page) signedIn(in region.SignIn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.session, p.step, p.message = &in, stepLaptop, ""
+	p.session, p.step, p.message = &in, stepDevice, ""
 }
 
 var namePattern = regexp.MustCompile(`^[\p{L}\p{N} '.()-]+$`)
 
-// ValidName tells whether a laptop name meets the rule of the region.
+// ValidName tells whether a device name meets the rule of the region.
 func ValidName(name string) bool {
 	n := len([]rune(name))
 	return n >= 1 && n <= MaxNameLength && namePattern.MatchString(name)
 }
 
-// enroll signs the enrollment text with the device key in the service, enrolls the laptop, and
+// enroll signs the enrollment text with the device key in the service, enrolls the device, and
 // hands the device token to the service. Only the move step sends a move.
 func (p *Page) enroll(ctx context.Context, name string, move bool) bool {
 	name = strings.TrimSpace(name)
@@ -394,7 +394,7 @@ func (p *Page) enroll(ctx context.Context, name string, move bool) bool {
 		name = p.name
 	}
 	p.mu.Unlock()
-	if session == nil || (current != stepLaptop && current != stepMove) || !ValidName(name) {
+	if session == nil || (current != stepDevice && current != stepMove) || !ValidName(name) {
 		p.fail("error.invalid_input")
 		return false
 	}
@@ -411,16 +411,16 @@ func (p *Page) enroll(ctx context.Context, name string, move bool) bool {
 		return false
 	}
 	enrolled, err := p.in.Calls.Enroll(ctx, region.EnrollInput{
-		Region:       p.in.Region,
-		SessionToken: session.SessionToken,
-		Organization: session.Organization.ID,
-		DeviceID:     status.DeviceID,
-		PublicKey:    status.PublicKey,
-		Proof:        proof,
-		Name:         name,
-		OS:           p.in.OS,
-		AgentVersion: report.AgentVersion,
-		Move:         move,
+		Region:              p.in.Region,
+		SessionToken:        session.SessionToken,
+		Organization:        session.Organization.ID,
+		HardwareFingerprint: status.HardwareFingerprint,
+		PublicKey:           status.PublicKey,
+		Proof:               proof,
+		Name:                name,
+		OS:                  p.in.OS,
+		AgentVersion:        report.AgentVersion,
+		Move:                move,
 	})
 	switch code := region.RefusalCode(err); {
 	case err == nil:
@@ -443,8 +443,8 @@ func (p *Page) enroll(ctx context.Context, name string, move bool) bool {
 		DeviceToken:      enrolled.DeviceToken,
 		OrganizationID:   enrolled.OrganizationID,
 		OrganizationName: session.Organization.Name,
-		LaptopID:         enrolled.LaptopID,
-		LaptopName:       name,
+		DeviceID:         enrolled.DeviceID,
+		DeviceName:       name,
 		IntervalHours:    enrolled.IntervalHours,
 		LatestVersion:    enrolled.LatestVersion,
 	})
@@ -455,7 +455,7 @@ func (p *Page) enroll(ctx context.Context, name string, move bool) bool {
 	p.mu.Lock()
 	p.step, p.session, p.message = stepEnd, nil, ""
 	p.mu.Unlock()
-	p.in.Logger.Info("laptop signed in", "move", move)
+	p.in.Logger.Info("device signed in", "move", move)
 	return true
 }
 
@@ -586,7 +586,7 @@ func (p *Page) render(ctx context.Context, w http.ResponseWriter) {
 		v.Organization, v.Person, v.PersonEmail = s.Organization.Name, s.Person.Name, s.Person.Email
 	}
 	p.mu.Unlock()
-	if v.Step == stepLaptop && v.Name == "" {
+	if v.Step == stepDevice && v.Name == "" {
 		if status, err := p.in.Service.Status(); err == nil {
 			v.Name = status.DefaultName
 		}

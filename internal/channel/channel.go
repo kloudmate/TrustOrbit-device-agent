@@ -43,7 +43,7 @@ const (
 	ErrorFailed       = "failed"
 )
 
-// The states of the laptop in a status answer.
+// The states of the device in a status answer.
 const (
 	StateNeedsSignIn = "needs_sign_in"
 	StateReporting   = "reporting"
@@ -81,23 +81,23 @@ type TokenRequest struct {
 	DeviceToken      string `json:"deviceToken"`
 	OrganizationID   string `json:"organizationId"`
 	OrganizationName string `json:"organizationName"`
-	LaptopID         string `json:"laptopId"`
-	LaptopName       string `json:"laptopName"`
+	DeviceID         string `json:"deviceId"`
+	DeviceName       string `json:"deviceName"`
 	IntervalHours    int    `json:"intervalHours"`
 	LatestVersion    string `json:"latestVersion"`
 }
 
 type Status struct {
-	State            string `json:"state"`
-	DeviceID         string `json:"deviceId"`
-	PublicKey        string `json:"publicKey"`
-	DefaultName      string `json:"defaultName"`
-	LaptopName       string `json:"laptopName"`
-	OrganizationID   string `json:"organizationId"`
-	OrganizationName string `json:"organizationName"`
-	LastReportAt     string `json:"lastReportAt"`
-	UpdateAvailable  bool   `json:"updateAvailable"`
-	LatestVersion    string `json:"latestVersion"`
+	State               string `json:"state"`
+	HardwareFingerprint string `json:"hardwareFingerprint"`
+	PublicKey           string `json:"publicKey"`
+	DefaultName         string `json:"defaultName"`
+	DeviceName          string `json:"deviceName"`
+	OrganizationID      string `json:"organizationId"`
+	OrganizationName    string `json:"organizationName"`
+	LastReportAt        string `json:"lastReportAt"`
+	UpdateAvailable     bool   `json:"updateAvailable"`
+	LatestVersion       string `json:"latestVersion"`
 }
 
 // Answer is the one answer to a request. It never holds the device token or the private key.
@@ -133,7 +133,7 @@ type Rules struct {
 
 // Admit lets a peer talk to the service. Each check holds together: the signature proves the code,
 // the path pins the install, and the console checks keep background, remote and run-as sessions
-// out. So only the person at the console signs a laptop in.
+// out. So only the person at the console signs a device in.
 func Admit(p Peer, r Rules) error {
 	switch {
 	case r.UserPartPath == "":
@@ -173,7 +173,7 @@ type Handler interface {
 	Sign(SignRequest) (string, error)
 	StoreToken(peer Peer, token TokenRequest) error
 	// KeepSessionLock keeps the screen lock of the session of the peer. It refuses a peer that is not
-	// the person who signed the laptop in.
+	// the person who signed the device in.
 	KeepSessionLock(peer Peer, lock read.SessionLock) error
 }
 

@@ -117,7 +117,7 @@ func TestOSOf(t *testing.T) {
 	}
 }
 
-// A report built from the OS of a Windows laptop with no edition puts os.edition on notRead.
+// A report built from the OS of a Windows device with no edition puts os.edition on notRead.
 func TestOSOfBuildsAReport(t *testing.T) {
 	o, err := osOf(versionValues{Major: 10, Build: "19045", UBR: 6456, NativeMachine: machineAMD64})
 	if err != nil {

@@ -3,7 +3,7 @@ package read
 import "github.com/kloudmate/trustorbit-device-agent/internal/report"
 
 type Input struct {
-	// Person is the local account that signed the laptop in: a uid on macOS, a SID on Windows. It
+	// Person is the local account that signed the device in: a uid on macOS, a SID on Windows. It
 	// is empty before the sign-in.
 	Person string
 	// Kept are the last values read from the person's own settings.
@@ -13,7 +13,7 @@ type Input struct {
 }
 
 // SessionLock holds the screen saver keys as the user part reads them in the session of the
-// person who signed the laptop in. A nil key is one that the session does not hold. The session
+// person who signed the device in. A nil key is one that the session does not hold. The session
 // belongs to the person, who can change what it reports, so a managed profile always wins.
 type SessionLock struct {
 	AskForPassword *bool    `json:"askForPassword"`

@@ -55,7 +55,7 @@ var stateTitles = map[string]string{
 	channel.StateReporting:   "Reporting",
 	channel.StatePaused:      "Paused by your organization",
 	channel.StateOffline:     "Cannot reach TrustOrbit",
-	channel.StateClock:       "Set the clock of this laptop",
+	channel.StateClock:       "Set the clock of this device",
 }
 
 // Items gives each item of the menu, in Order.
@@ -78,7 +78,7 @@ func Items(in Input) []Item {
 		}
 	}
 	if in.Blocked && signIn {
-		state = "Sign-in is blocked on this laptop"
+		state = "Sign-in is blocked on this device"
 	}
 	return []Item{
 		{ID: State, Title: state, Shown: true},

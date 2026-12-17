@@ -24,7 +24,7 @@ import (
 
 const (
 	orgID        = "org_2a3b4c5d6e7f8g"
-	laptopID     = "itm_2a3b4c5d6e7f8h"
+	deviceID     = "itm_2a3b4c5d6e7f8h"
 	sessionToken = "agent-session-token"
 	deviceToken  = "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
 )
@@ -79,7 +79,7 @@ func (f *fakeRegion) Enroll(_ context.Context, in region.EnrollInput) (region.En
 		f.enrollErr = f.enrollErr[1:]
 		return region.Enrollment{}, err
 	}
-	return region.Enrollment{LaptopID: laptopID, OrganizationID: orgID, DeviceToken: deviceToken, IntervalHours: 24, LatestVersion: "0.2.0"}, nil
+	return region.Enrollment{DeviceID: deviceID, OrganizationID: orgID, DeviceToken: deviceToken, IntervalHours: 24, LatestVersion: "0.2.0"}, nil
 }
 
 type fakeService struct {
@@ -90,7 +90,7 @@ type fakeService struct {
 }
 
 func (f *fakeService) Status() (channel.Status, error) {
-	return channel.Status{State: channel.StateNeedsSignIn, DeviceID: strings.Repeat("d", 64), PublicKey: "public-key", DefaultName: "Anna's MacBook"}, nil
+	return channel.Status{State: channel.StateNeedsSignIn, HardwareFingerprint: strings.Repeat("d", 64), PublicKey: "public-key", DefaultName: "Anna's MacBook"}, nil
 }
 
 func (f *fakeService) Sign(req channel.SignRequest) (string, error) {
@@ -231,8 +231,8 @@ func (tp *testPage) signInWithCode(t *testing.T) {
 		t.Fatal("the code step does not name the email")
 	}
 	tp.post(t, "verify", url.Values{"code": {"123456"}})
-	if page := tp.get(t); !strings.Contains(page, "Name this laptop") || !strings.Contains(page, "Anna&#39;s MacBook") {
-		t.Fatalf("laptop step: %s", page)
+	if page := tp.get(t); !strings.Contains(page, "Name this device") || !strings.Contains(page, "Anna&#39;s MacBook") {
+		t.Fatalf("device step: %s", page)
 	}
 }
 
@@ -288,14 +288,14 @@ func TestLocalPageRefusals(t *testing.T) {
 	}
 }
 
-// A person signs in with an email code, names the laptop, confirms a move, and the device token goes
+// A person signs in with an email code, names the device, confirms a move, and the device token goes
 // to the service. The page then refuses each request.
 func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 	tp := startPage(t)
 	tp.region.enrollErr = []error{&region.Refusal{Status: 409, Code: "refused", Reason: "move_needs_confirmation"}}
 	tp.get(t)
 	tp.signInWithCode(t)
-	tp.post(t, "enroll", url.Values{"name": {"Anna's Laptop"}, "move": {"true"}})
+	tp.post(t, "enroll", url.Values{"name": {"Anna's Device"}, "move": {"true"}})
 	if page := tp.get(t); !strings.Contains(page, "Move it to me") {
 		t.Fatalf("move step: %s", page)
 	}
@@ -314,7 +314,7 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 		t.Fatalf("enrollments %+v", enrolls)
 	}
 	for _, e := range enrolls {
-		if e.Name != "Anna's Laptop" || e.Proof != "proof" || e.PublicKey != "public-key" || e.SessionToken != sessionToken || e.Organization != orgID || e.OS.Family != report.MacOS {
+		if e.Name != "Anna's Device" || e.Proof != "proof" || e.PublicKey != "public-key" || e.SessionToken != sessionToken || e.Organization != orgID || e.OS.Family != report.MacOS {
 			t.Errorf("enrollment %+v", e)
 		}
 	}
@@ -325,7 +325,7 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 		}
 	}
 	stored := tp.service.stored
-	if len(stored) != 1 || stored[0].DeviceToken != deviceToken || stored[0].LaptopID != laptopID || stored[0].OrganizationName != "Example" || stored[0].LaptopName != "Anna's Laptop" {
+	if len(stored) != 1 || stored[0].DeviceToken != deviceToken || stored[0].DeviceID != deviceID || stored[0].OrganizationName != "Example" || stored[0].DeviceName != "Anna's Device" {
 		t.Fatalf("stored %+v", stored)
 	}
 	select {
@@ -439,7 +439,7 @@ func TestSSOCallback(t *testing.T) {
 	if trade.Code != "c" || trade.Port != tp.port() || base64.RawURLEncoding.EncodeToString(challenge[:]) != start.CodeChallenge {
 		t.Errorf("trade %+v does not match the challenge", trade)
 	}
-	if page := tp.get(t); !strings.Contains(page, "Name this laptop") {
+	if page := tp.get(t); !strings.Contains(page, "Name this device") {
 		t.Errorf("after the callback: %s", page)
 	}
 }

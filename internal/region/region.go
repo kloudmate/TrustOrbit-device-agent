@@ -48,7 +48,7 @@ func BuiltIn() []Region {
 var (
 	tokenPattern        = regexp.MustCompile(`^([a-z]{2,16})\.[A-Za-z0-9_-]{43}$`)
 	organizationPattern = regexp.MustCompile(`^org_[1-9A-HJ-NP-Za-km-z]{14}$`)
-	laptopPattern       = regexp.MustCompile(`^itm_[1-9A-HJ-NP-Za-km-z]{14}$`)
+	devicePattern       = regexp.MustCompile(`^itm_[1-9A-HJ-NP-Za-km-z]{14}$`)
 )
 
 // OfToken finds the region that issued a device token, by the region name before its dot.
@@ -67,7 +67,7 @@ func OfToken(token string, regions []Region) (Region, bool) {
 
 func ValidOrganizationID(id string) bool { return organizationPattern.MatchString(id) }
 
-func ValidLaptopID(id string) bool { return laptopPattern.MatchString(id) }
+func ValidDeviceID(id string) bool { return devicePattern.MatchString(id) }
 
 const (
 	connectTimeout = 10 * time.Second
@@ -104,7 +104,7 @@ type ReportInput struct {
 	Region         Region
 	DeviceToken    string
 	OrganizationID string
-	LaptopID       string
+	DeviceID       string
 	Report         report.Report
 }
 
@@ -129,10 +129,10 @@ func (r *Refusal) Error() string {
 	return fmt.Sprintf("region answered %d %s", r.Status, r.Code)
 }
 
-// SendReport sends one report with the device token of the laptop.
+// SendReport sends one report with the device token of the device.
 func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error) {
-	if !ValidOrganizationID(in.OrganizationID) || !ValidLaptopID(in.LaptopID) {
-		return Answer{}, errors.New("enrollment holds an organization or laptop ID off its pattern")
+	if !ValidOrganizationID(in.OrganizationID) || !ValidDeviceID(in.DeviceID) {
+		return Answer{}, errors.New("enrollment holds an organization or device ID off its pattern")
 	}
 	body, err := json.Marshal(in.Report)
 	if err != nil {
@@ -144,7 +144,7 @@ func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error)
 	text, err := c.call(ctx, call{
 		region: in.Region,
 		method: http.MethodPost,
-		path:   "/organizations/" + in.OrganizationID + "/laptops/" + in.LaptopID + "/reports",
+		path:   "/organizations/" + in.OrganizationID + "/devices/" + in.DeviceID + "/reports",
 		bearer: in.DeviceToken,
 		body:   body,
 		want:   http.StatusOK,
@@ -251,7 +251,7 @@ func Unauthenticated(err error) bool {
 	return errors.As(err, &r) && r.Status == http.StatusUnauthorized
 }
 
-// Paused tells whether the organization of the laptop is read-only or closed. The token stays.
+// Paused tells whether the organization of the device is read-only or closed. The token stays.
 func Paused(err error) bool {
 	var r *Refusal
 	return errors.As(err, &r) && (r.Status == http.StatusForbidden || r.Status == http.StatusNotFound)
@@ -278,7 +278,7 @@ const (
 )
 
 // Backoff gives the wait before retry number attempt, from 0: full jitter over a bound that starts
-// at 1 minute and doubles up to 60 minutes. The jitter spreads the retries of many laptops after
+// at 1 minute and doubles up to 60 minutes. The jitter spreads the retries of many devices after
 // an outage of the region.
 func Backoff(attempt int) time.Duration {
 	bound := firstRetry

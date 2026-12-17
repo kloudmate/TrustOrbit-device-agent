@@ -88,11 +88,11 @@ func TestStateLines(t *testing.T) {
 		want string
 	}{
 		{Input{Status: &channel.Status{State: channel.StateNeedsSignIn}}, "Sign in to report"},
-		{Input{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true}, "Sign-in is blocked on this laptop"},
+		{Input{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true}, "Sign-in is blocked on this device"},
 		{Input{Status: &channel.Status{State: channel.StateReporting}, Blocked: true}, "Reporting"},
 		{Input{Status: &channel.Status{State: channel.StatePaused}}, "Paused by your organization"},
 		{Input{Status: &channel.Status{State: channel.StateOffline}}, "Cannot reach TrustOrbit"},
-		{Input{Status: &channel.Status{State: channel.StateClock}}, "Set the clock of this laptop"},
+		{Input{Status: &channel.Status{State: channel.StateClock}}, "Set the clock of this device"},
 		{Input{}, "The TrustOrbit service does not answer"},
 	}
 	for _, c := range cases {
