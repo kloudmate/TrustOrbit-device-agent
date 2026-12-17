@@ -83,9 +83,10 @@ func (f *fakeRegion) Enroll(_ context.Context, in region.EnrollInput) (region.En
 }
 
 type fakeService struct {
-	mu     sync.Mutex
-	signed []channel.SignRequest
-	stored []channel.TokenRequest
+	mu       sync.Mutex
+	signed   []channel.SignRequest
+	stored   []channel.TokenRequest
+	storeErr error
 }
 
 func (f *fakeService) Status() (channel.Status, error) {
@@ -102,6 +103,9 @@ func (f *fakeService) Sign(req channel.SignRequest) (string, error) {
 func (f *fakeService) StoreToken(req channel.TokenRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.storeErr != nil {
+		return f.storeErr
+	}
 	f.stored = append(f.stored, req)
 	return nil
 }
@@ -483,6 +487,25 @@ func TestValidName(t *testing.T) {
 	} {
 		if ValidName(name) != want {
 			t.Errorf("%q: %v", name, !want)
+		}
+	}
+}
+
+// A service that answers and refuses the token reads as a refusal, not as a service that is down.
+func TestServiceRefusalIsNamed(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		want string
+	}{
+		{&channel.Refusal{Code: channel.ErrorFailed}, "refused the sign-in"},
+		{errors.New("dial unix: no such file"), "does not answer"},
+	} {
+		tp := startPage(t)
+		tp.service.storeErr = c.err
+		tp.signInWithCode(t)
+		tp.post(t, "enroll", url.Values{"name": {"Anna's MacBook"}})
+		if page := tp.get(t); !strings.Contains(page, c.want) {
+			t.Errorf("%v: page lacks %q", c.err, c.want)
 		}
 	}
 }

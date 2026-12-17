@@ -401,13 +401,13 @@ func (p *Page) enroll(ctx context.Context, name string, move bool) bool {
 	move = move && current == stepMove
 	status, err := p.in.Service.Status()
 	if err != nil {
-		p.fail("error.service")
+		p.serviceFailed(err)
 		return false
 	}
 	hash := sha256.Sum256([]byte(session.SessionToken))
 	proof, err := p.in.Service.Sign(channel.SignRequest{OrganizationID: session.Organization.ID, SessionHash: hex.EncodeToString(hash[:])})
 	if err != nil {
-		p.fail("error.service")
+		p.serviceFailed(err)
 		return false
 	}
 	enrolled, err := p.in.Calls.Enroll(ctx, region.EnrollInput{
@@ -449,7 +449,7 @@ func (p *Page) enroll(ctx context.Context, name string, move bool) bool {
 		LatestVersion:    enrolled.LatestVersion,
 	})
 	if err != nil {
-		p.fail("error.service")
+		p.serviceFailed(err)
 		return false
 	}
 	p.mu.Lock()
@@ -457,6 +457,18 @@ func (p *Page) enroll(ctx context.Context, name string, move bool) bool {
 	p.mu.Unlock()
 	p.in.Logger.Info("laptop signed in", "move", move)
 	return true
+}
+
+// serviceFailed tells a service that answered and refused from one that did not answer.
+func (p *Page) serviceFailed(err error) {
+	var refusal *channel.Refusal
+	if errors.As(err, &refusal) {
+		p.in.Logger.Warn("service refused a sign-in request", "code", refusal.Code)
+		p.fail("error.serviceRefused")
+		return
+	}
+	p.in.Logger.Warn("service did not answer", "cause", "channel")
+	p.fail("error.service")
 }
 
 func (p *Page) fail(text string) {

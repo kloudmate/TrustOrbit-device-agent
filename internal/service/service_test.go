@@ -648,3 +648,18 @@ func TestNewSessionLockWakesTheService(t *testing.T) {
 	default:
 	}
 }
+
+// A refused token request logs its cause, and never the token.
+func TestRefusedTokenLogsItsCause(t *testing.T) {
+	w := newWorld(t)
+	var lines strings.Builder
+	w.service.Logger = slog.New(slog.NewTextHandler(&lines, nil))
+	short := "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO"
+	err := w.service.StoreToken(console, channel.TokenRequest{DeviceToken: short, OrganizationID: orgID, OrganizationName: "Example", LaptopID: laptopID, LaptopName: "Anna's MacBook"})
+	if err == nil {
+		t.Fatal("a token off its pattern was stored")
+	}
+	if !strings.Contains(lines.String(), "cause=token_region") || strings.Contains(lines.String(), short[3:]) {
+		t.Errorf("log %q", lines.String())
+	}
+}

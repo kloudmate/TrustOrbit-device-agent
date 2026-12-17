@@ -264,7 +264,7 @@ func (service) exchange(req channel.Request) (channel.Answer, error) {
 		return channel.Answer{}, err
 	}
 	if answer.Error != "" {
-		return channel.Answer{}, errors.New("the service refused: " + answer.Error)
+		return channel.Answer{}, &channel.Refusal{Code: answer.Error}
 	}
 	return answer, nil
 }

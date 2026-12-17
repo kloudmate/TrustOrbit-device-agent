@@ -359,19 +359,11 @@ var latestVersionPattern = regexp.MustCompile(`^$|^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
 // StoreToken keeps the device token of a new enrollment with the local account of the peer, and
 // reports at once.
 func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error {
-	target, ok := region.OfToken(req.DeviceToken, s.Regions)
-	switch {
-	case !ok:
-		return errors.New("device token of no built-in region")
-	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidLaptopID(req.LaptopID):
-		return errors.New("enrollment IDs off their pattern")
-	case !textWithin(req.LaptopName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
-		return errors.New("enrollment names off their bounds")
-	case !latestVersionPattern.MatchString(req.LatestVersion):
-		return errors.New("latest version off its pattern")
-	case peer.Account == "":
-		return errors.New("peer without an account")
+	if cause := tokenRefusal(peer, req, s.Regions); cause != "" {
+		s.Logger.Warn("device token not stored", "cause", cause)
+		return errors.New("token request refused: " + cause)
 	}
+	target, _ := region.OfToken(req.DeviceToken, s.Regions)
 	e := store.Enrollment{
 		DeviceToken:      req.DeviceToken,
 		Region:           target.Name,
@@ -432,6 +424,24 @@ func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) erro
 	default:
 	}
 	return nil
+}
+
+// tokenRefusal names what is wrong with a token request, or gives empty when nothing is.
+func tokenRefusal(peer channel.Peer, req channel.TokenRequest, regions []region.Region) string {
+	_, ok := region.OfToken(req.DeviceToken, regions)
+	switch {
+	case !ok:
+		return "token_region"
+	case !region.ValidOrganizationID(req.OrganizationID) || !region.ValidLaptopID(req.LaptopID):
+		return "ids"
+	case !textWithin(req.LaptopName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
+		return "names"
+	case !latestVersionPattern.MatchString(req.LatestVersion):
+		return "latest_version"
+	case peer.Account == "":
+		return "peer_account"
+	}
+	return ""
 }
 
 func textWithin(s string, max int) bool {

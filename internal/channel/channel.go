@@ -52,6 +52,15 @@ const (
 	StateClock       = "clock"
 )
 
+// Refusal is an answer of the service with an error: the service answered, and refused.
+type Refusal struct {
+	Code string
+}
+
+func (r *Refusal) Error() string {
+	return "the service refused: " + r.Code
+}
+
 type Request struct {
 	Kind  string        `json:"kind"`
 	Sign  *SignRequest  `json:"sign,omitempty"`

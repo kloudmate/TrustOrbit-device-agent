@@ -30,6 +30,7 @@
   "error.invalid_input": "Check what you typed and try again.",
   "error.too_many_requests": "Too many tries. Wait a moment and try again.",
   "error.unreachable": "Cannot reach TrustOrbit. Check the network and try again.",
+  "error.serviceRefused": "The TrustOrbit service on this laptop refused the sign-in. Sign in again.",
   "error.service": "The TrustOrbit service on this laptop does not answer. Restart the laptop and try again.",
   "error.failed": "The sign-in failed. Try again.",
   "error.browser": "This browser cannot sign the laptop in. Update Safari to version 16.4 or later, or use another browser, then choose Sign in in the TrustOrbit menu again."
