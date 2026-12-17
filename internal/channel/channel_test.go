@@ -74,10 +74,24 @@ const secretToken = "us.SECRETSECRETSECRETSECRETSECRETSECRETSECRE"
 
 type fakeConn struct {
 	net.Conn
-	peer Peer
+	peer   Peer
+	closed chan struct{}
+	once   sync.Once
 }
 
 func (c *fakeConn) Peer() (Peer, error) { return c.peer, nil }
+
+func (c *fakeConn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+// clientConn is the client end of a fake connection. serverClosed ends when the server closes its
+// end, which comes after the drain and just before the connection frees its slot of MaxConnections.
+type clientConn struct {
+	net.Conn
+	serverClosed <-chan struct{}
+}
 
 type fakeListener struct {
 	conns  chan Conn
@@ -104,10 +118,11 @@ func (l *fakeListener) Close() error {
 }
 
 // dial gives the client end of a new connection with the peer facts that the server reads.
-func (l *fakeListener) dial(peer Peer) net.Conn {
+func (l *fakeListener) dial(peer Peer) *clientConn {
 	server, client := net.Pipe()
-	l.conns <- &fakeConn{Conn: server, peer: peer}
-	return client
+	closed := make(chan struct{})
+	l.conns <- &fakeConn{Conn: server, peer: peer, closed: closed}
+	return &clientConn{Conn: client, serverClosed: closed}
 }
 
 type fakeHandler struct {
@@ -175,7 +190,9 @@ func startServer(t *testing.T, handler Handler) *fakeListener {
 	return ln
 }
 
-func exchange(t *testing.T, conn net.Conn, line string) (Answer, string) {
+// exchange returns once the server has closed its end. Back-to-back exchanges on one server then
+// leave at most the previous connection still holding its slot of MaxConnections.
+func exchange(t *testing.T, conn *clientConn, line string) (Answer, string) {
 	t.Helper()
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -188,6 +205,11 @@ func exchange(t *testing.T, conn net.Conn, line string) (Answer, string) {
 		t.Fatal(err)
 	}
 	conn.Close()
+	select {
+	case <-conn.serverClosed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the server did not close its end")
+	}
 	var answer Answer
 	if err := json.Unmarshal(raw, &answer); err != nil {
 		t.Fatal(err)
