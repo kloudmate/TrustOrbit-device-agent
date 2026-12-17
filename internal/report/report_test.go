@@ -172,8 +172,8 @@ func TestBuild(t *testing.T) {
 	if !reflect.DeepEqual(r.NotRead, want) {
 		t.Errorf("notRead %v, want %v", r.NotRead, want)
 	}
-	if r.ReportedAt != "2026-12-15T04:00:12Z" {
-		t.Errorf("reportedAt %s, want the read time in UTC to the second", r.ReportedAt)
+	if r.ReportedAt != "2026-12-15T04:00:12.000Z" {
+		t.Errorf("reportedAt %s, want the read time in UTC to the millisecond", r.ReportedAt)
 	}
 	if r.SchemaVersion != 1 || r.AgentVersion != "1.2.3" {
 		t.Errorf("schemaVersion %d, agentVersion %s", r.SchemaVersion, r.AgentVersion)
