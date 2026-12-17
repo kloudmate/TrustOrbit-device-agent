@@ -190,8 +190,8 @@ func startServer(t *testing.T, handler Handler) *fakeListener {
 	return ln
 }
 
-// exchange returns once the server has closed its end, so back-to-back exchanges on one server
-// hold at most one slot of MaxConnections while the previous connection ends.
+// exchange returns once the server has closed its end. Back-to-back exchanges on one server then
+// leave at most the previous connection still holding its slot of MaxConnections.
 func exchange(t *testing.T, conn *clientConn, line string) (Answer, string) {
 	t.Helper()
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
