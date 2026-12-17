@@ -1,0 +1,15 @@
+#!/bin/sh
+# Starts the service, and the user part in the session of the person at the console. Other
+# sessions start the user part at their next login.
+set -eu
+
+DAEMON_LABEL=com.kloudmate.trustorbit.agent
+AGENT_LABEL=com.kloudmate.trustorbit.agent.user
+
+if ! /bin/launchctl print "system/$DAEMON_LABEL" >/dev/null 2>&1; then
+	/bin/launchctl bootstrap system "/Library/LaunchDaemons/$DAEMON_LABEL.plist"
+fi
+console_uid=$(/usr/bin/stat -f %u /dev/console)
+if [ "$console_uid" -ne 0 ] && ! /bin/launchctl print "gui/$console_uid/$AGENT_LABEL" >/dev/null 2>&1; then
+	/bin/launchctl bootstrap "gui/$console_uid" "/Library/LaunchAgents/$AGENT_LABEL.plist"
+fi

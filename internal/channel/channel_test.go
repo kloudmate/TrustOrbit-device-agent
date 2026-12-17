@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/read"
 )
 
 func TestAdmitMac(t *testing.T) {
@@ -112,7 +114,13 @@ type fakeHandler struct {
 	mu     sync.Mutex
 	stored []TokenRequest
 	signed []SignRequest
+	locks  []keptLock
 	block  chan struct{}
+}
+
+type keptLock struct {
+	account string
+	lock    read.SessionLock
 }
 
 func (h *fakeHandler) Status() Status {
@@ -137,6 +145,13 @@ func (h *fakeHandler) StoreToken(_ Peer, req TokenRequest) error {
 }
 
 var admitted = Peer{Account: "501", ConsoleAccount: "501", Path: "/user/part"}
+
+func (h *fakeHandler) KeepSessionLock(peer Peer, lock read.SessionLock) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.locks = append(h.locks, keptLock{account: peer.Account, lock: lock})
+	return nil
+}
 
 func startServer(t *testing.T, handler Handler) *fakeListener {
 	t.Helper()
@@ -221,6 +236,10 @@ func TestBadRequests(t *testing.T) {
 		`{"kind":"status","extra":1}`,
 		`{"kind":"sign"}`,
 		`{"kind":"status","token":{"deviceToken":"x"}}`,
+		`{"kind":"sessionLock"}`,
+		`{"kind":"sessionLock","sessionLock":{"idleSeconds":60},"sign":{"organizationId":"o","sessionHash":"h"}}`,
+		`{"kind":"token","sessionLock":{"idleSeconds":60}}`,
+		`{"kind":"sessionLock","sessionLock":{"idleSeconds":60,"screen":1}}`,
 		`{"kind":"status"} {"kind":"status"}`,
 		`not json`,
 		`{"kind":"status","pad":"` + strings.Repeat("x", MaxLine) + `"}`,
@@ -280,5 +299,31 @@ func TestExchange(t *testing.T) {
 	answer, err := Exchange(conn, Request{Kind: KindStatus})
 	if err != nil || answer.Status == nil || answer.Status.State != StateReporting {
 		t.Errorf("exchange: %+v %v", answer, err)
+	}
+}
+
+// The session lock reaches the handler with the account of the admitted peer, which the system
+// read, never one that the request names.
+func TestSessionLockCarriesThePeerAccount(t *testing.T) {
+	handler := &fakeHandler{}
+	ln := startServer(t, handler)
+	answer, raw := exchange(t, ln.dial(admitted), `{"kind":"sessionLock","sessionLock":{"askForPassword":true,"delaySeconds":300,"idleSeconds":null}}`)
+	if !answer.Kept || answer.Error != "" {
+		t.Fatalf("answer %s", raw)
+	}
+	if len(handler.locks) != 1 || handler.locks[0].account != admitted.Account {
+		t.Fatalf("kept %+v", handler.locks)
+	}
+	got := handler.locks[0].lock
+	if got.AskForPassword == nil || !*got.AskForPassword || got.DelaySeconds == nil || *got.DelaySeconds != 300 || got.IdleSeconds != nil {
+		t.Errorf("lock %+v", got)
+	}
+	other := admitted
+	other.Account = "502"
+	if answer, _ := exchange(t, ln.dial(other), `{"kind":"sessionLock","sessionLock":{"askForPassword":false}}`); answer.Error != ErrorPeerRejected {
+		t.Errorf("a peer of another account got %+v", answer)
+	}
+	if len(handler.locks) != 1 {
+		t.Error("a rejected peer reached the handler")
 	}
 }

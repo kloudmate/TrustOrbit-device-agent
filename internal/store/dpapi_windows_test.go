@@ -162,3 +162,16 @@ func TestOpenNeedsLocalSystem(t *testing.T) {
 		t.Errorf("the store opened for another account: %v", err)
 	}
 }
+
+func TestPrepareNeedsLocalSystem(t *testing.T) {
+	account, err := processAccount()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if account == sidSystem {
+		t.Skip("the test runs as LocalSystem")
+	}
+	if err := Prepare(); !errors.Is(err, errNotLocalSystem) {
+		t.Errorf("the store folders were prepared for another account: %v", err)
+	}
+}

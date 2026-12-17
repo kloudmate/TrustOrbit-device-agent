@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/channel"
+	"github.com/kloudmate/trustorbit-device-agent/internal/logs"
 	"github.com/kloudmate/trustorbit-device-agent/internal/read"
 	"github.com/kloudmate/trustorbit-device-agent/internal/region"
 	"github.com/kloudmate/trustorbit-device-agent/internal/service"
@@ -22,7 +23,7 @@ import (
 )
 
 func main() {
-	logger := slog.New(newLogHandler())
+	logger := slog.New(logs.New(logs.Service))
 	// The Windows channel logs the holder of a taken pipe name through the default logger.
 	slog.SetDefault(logger)
 	if err := runService(func(ctx context.Context) error { return serve(ctx, logger) }); err != nil {

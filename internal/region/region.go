@@ -141,29 +141,16 @@ func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error)
 	if len(body) > maxReportBytes {
 		return Answer{}, fmt.Errorf("report of %d bytes passes the limit of the region", len(body))
 	}
-	url := strings.TrimSuffix(in.Region.APIOrigin, "/") +
-		"/organizations/" + in.OrganizationID + "/devices/" + in.DeviceID + "/reports"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	text, err := c.call(ctx, call{
+		region: in.Region,
+		method: http.MethodPost,
+		path:   "/organizations/" + in.OrganizationID + "/devices/" + in.DeviceID + "/reports",
+		bearer: in.DeviceToken,
+		body:   body,
+		want:   http.StatusOK,
+	})
 	if err != nil {
 		return Answer{}, err
-	}
-	req.Header.Set("Authorization", "Bearer "+in.DeviceToken)
-	req.Header.Set("Origin", in.Region.AppOrigin)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "TrustOrbitAgent/"+report.AgentVersion)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return Answer{}, err
-	}
-	defer resp.Body.Close()
-	// A cut answer of success is no JSON, so it fails below.
-	text, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
-	if err != nil {
-		return Answer{}, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return Answer{}, refusalOf(resp, text)
 	}
 	var answer struct {
 		IntervalHours *int    `json:"intervalHours"`
@@ -180,6 +167,54 @@ func (c *Client) SendReport(ctx context.Context, in ReportInput) (Answer, error)
 		out.LatestVersion = *answer.LatestVersion
 	}
 	return out, nil
+}
+
+// call is one call of the agent to its region.
+type call struct {
+	region Region
+	method string
+	path   string
+	// bearer is the device token or the session of host agent, or empty.
+	bearer string
+	// body is JSON, or nil.
+	body []byte
+	// want is the status of success. Any other status is a Refusal.
+	want int
+}
+
+// call sends one call and gives the answer body of success, at most maxAnswerBytes of it. A cut
+// answer of success is no JSON, so its caller fails to read it.
+func (c *Client) call(ctx context.Context, in call) ([]byte, error) {
+	var body io.Reader
+	if in.body != nil {
+		body = bytes.NewReader(in.body)
+	}
+	req, err := http.NewRequestWithContext(ctx, in.method, strings.TrimSuffix(in.region.APIOrigin, "/")+in.path, body)
+	if err != nil {
+		return nil, err
+	}
+	if in.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+in.bearer)
+	}
+	req.Header.Set("Origin", in.region.AppOrigin)
+	if in.body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "TrustOrbitAgent/"+report.AgentVersion)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	text, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswerBytes))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != in.want {
+		return nil, refusalOf(resp, text)
+	}
+	return text, nil
 }
 
 func refusalOf(resp *http.Response, text []byte) *Refusal {

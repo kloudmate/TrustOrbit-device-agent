@@ -110,6 +110,21 @@ func (m *recordedMac) command(_ context.Context, path string, args ...string) (c
 }
 
 func (m *recordedMac) readFile(path string, limit int64) ([]byte, error) {
+	if strings.HasPrefix(path, "/Users/") {
+		return nil, errors.New("a file of a person read without the no-follow open")
+	}
+	return m.readRecorded(path, limit)
+}
+
+func (m *recordedMac) readPersonFile(file personFile, limit int64) ([]byte, error) {
+	return m.readRecorded(file.path(), limit)
+}
+
+func (m *recordedMac) convertPlist(context.Context, []byte) ([]byte, error) {
+	return nil, errors.New("no conversion recorded")
+}
+
+func (m *recordedMac) readRecorded(path string, limit int64) ([]byte, error) {
 	if m.unreadable[path] {
 		return nil, fs.ErrPermission
 	}
@@ -208,7 +223,7 @@ func TestBinaryPlistIsConverted(t *testing.T) {
 	m := newRecordedMac()
 	m.files[fsPath(updatePath)] = &fstest.MapFile{Data: []byte("bplist00\x01\x02")}
 	converted := &convertingMac{recordedMac: m, xml: map[string][]byte{
-		updatePath: plist(`<key>AutomaticCheckEnabled</key><true/><key>AutomaticallyInstallMacOSUpdates</key><false/>`).Data,
+		"bplist00\x01\x02": plist(`<key>AutomaticCheckEnabled</key><true/><key>AutomaticallyInstallMacOSUpdates</key><false/>`).Data,
 	}}
 	if got := autoUpdates(context.Background(), converted); got == nil || *got {
 		t.Errorf("auto updates of a binary list %v, want false", got)
@@ -224,25 +239,18 @@ func TestBinaryPlistIsConverted(t *testing.T) {
 
 type convertingMac struct {
 	*recordedMac
+	// xml holds the XML of each binary list, by its bytes.
 	xml       map[string][]byte
 	converted []string
 }
 
-func (c *convertingMac) command(ctx context.Context, path string, args ...string) (commandResult, error) {
-	if path != "/usr/bin/plutil" {
-		return c.recordedMac.command(ctx, path, args...)
-	}
-	want := []string{"-convert", "xml1", "-o", "-"}
-	if len(args) != len(want)+1 || !reflect.DeepEqual(args[:len(want)], want) {
-		return commandResult{}, fmt.Errorf("plutil %v", args)
-	}
-	file := args[len(want)]
-	c.converted = append(c.converted, file)
-	data, ok := c.xml[file]
+func (c *convertingMac) convertPlist(_ context.Context, data []byte) ([]byte, error) {
+	c.converted = append(c.converted, string(data))
+	converted, ok := c.xml[string(data)]
 	if !ok {
-		return commandResult{exit: 1}, nil
+		return nil, errors.New("plutil exited 1")
 	}
-	return commandResult{stdout: data}, nil
+	return converted, nil
 }
 
 func TestDiskEncryption(t *testing.T) {
@@ -366,7 +374,7 @@ func TestScreenLock(t *testing.T) {
 	for _, c := range cases {
 		m := newRecordedMac()
 		c.change(m)
-		if got := screenLock(context.Background(), m, "501"); !reflect.DeepEqual(got, c.want) {
+		if got := screenLock(context.Background(), m, Input{Person: "501"}); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %s, want %s", c.name, lockText(got), lockText(c.want))
 		}
 		if c.name == "a full managed profile needs no hardware UUID" && m.uuidReads != 0 {
@@ -391,7 +399,7 @@ func TestScreenLockWithoutAPersonIsNull(t *testing.T) {
 	for _, person := range []string{"", "anna", "S-1-5-21-1-2-3-1001", "501/../0"} {
 		m := newRecordedMac()
 		m.accounts[person] = m.accounts["501"]
-		if got := screenLock(context.Background(), m, person); got != nil {
+		if got := screenLock(context.Background(), m, Input{Person: person}); got != nil {
 			t.Errorf("person %q gave %s", person, lockText(got))
 		}
 	}
@@ -523,7 +531,7 @@ func TestUnreadValuesGoOnNotRead(t *testing.T) {
 	m.unreadable["/Applications"] = true
 	m.unreadable["/Library/Application Support"] = true
 	m.unreadable[updatePath] = true
-	reads := readValues(context.Background(), m, "501")
+	reads := readValues(context.Background(), m, Input{Person: "501"})
 	reads.OS = report.OS{Family: report.MacOS, Version: "15.2", Build: "24C101", Arch: report.ARM64}
 	built, err := report.Build(report.BuildInput{AgentVersion: "0.1.0", Reads: reads})
 	if err != nil {
@@ -540,7 +548,7 @@ func TestUnreadValuesGoOnNotRead(t *testing.T) {
 
 func TestReadsOfARecordedMac(t *testing.T) {
 	m := newRecordedMac()
-	got := readValues(context.Background(), m, "501")
+	got := readValues(context.Background(), m, Input{Person: "501"})
 	want := report.Reads{
 		DiskEncryption:  boolOf(true),
 		ScreenLock:      lockAfter(5),
@@ -551,4 +559,78 @@ func TestReadsOfARecordedMac(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("reads %+v, want %+v", got, want)
 	}
+}
+
+// The lock that the user part read in the person's session counts only while no managed profile
+// holds a key. It wins key by key over the ByHost preferences, and a session with no idle time
+// takes the idle time of macOS.
+func TestScreenLockFromTheSession(t *testing.T) {
+	managedMachine := "Library/Managed Preferences/com.apple.screensaver.plist"
+	seconds := func(n float64) *float64 { return &n }
+	ask := func(b bool) *bool { return &b }
+	recordedSession := &SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}
+	cases := []struct {
+		name    string
+		change  func(m *recordedMac)
+		session *SessionLock
+		want    *report.ScreenLock
+	}{
+		{"no ByHost keys: the default idle time, the longest display sleep and the delay", func(m *recordedMac) {
+			delete(m.files, fsPath(byHostPath))
+		}, recordedSession, lockAfter(15)},
+		{"the default idle time when it is shorter than the display sleep", func(m *recordedMac) {
+			delete(m.files, fsPath(byHostPath))
+			m.commands["/usr/bin/pmset -g custom"] = recordedCommand{result: commandResult{stdout: []byte(" displaysleep 0\n")}}
+		}, recordedSession, lockAfter(25)},
+		{"an idle time of the session", func(m *recordedMac) {
+			delete(m.files, fsPath(byHostPath))
+		}, &SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(0), IdleSeconds: seconds(300)}, lockAfter(5)},
+		{"a session with the lock off", func(m *recordedMac) {
+			delete(m.files, fsPath(byHostPath))
+		}, &SessionLock{AskForPassword: ask(false)}, lockOff},
+		{"the session wins over the ByHost preferences, key by key", func(*recordedMac) {}, recordedSession, lockAfter(10)},
+		{"a session with no askForPassword and no ByHost keys is null", func(m *recordedMac) {
+			delete(m.files, fsPath(byHostPath))
+		}, &SessionLock{DelaySeconds: seconds(0)}, nil},
+		{"a managed key leaves the session out", func(m *recordedMac) {
+			delete(m.files, fsPath(byHostPath))
+			m.files[managedMachine] = plist(`<key>askForPasswordDelay</key><integer>60</integer>`)
+		}, &SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(0), IdleSeconds: seconds(300)}, nil},
+		{"a full managed profile wins over the session", func(m *recordedMac) {
+			m.files[managedMachine] = plist(`<key>idleTime</key><integer>120</integer>` + askNow)
+		}, &SessionLock{AskForPassword: ask(false)}, lockAfter(2)},
+		{"no session and no ByHost keys is null", func(m *recordedMac) {
+			delete(m.files, fsPath(byHostPath))
+		}, nil, nil},
+	}
+	for _, c := range cases {
+		m := newRecordedMac()
+		c.change(m)
+		if got := screenLock(context.Background(), m, Input{Person: "501", Session: c.session}); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %s, want %s", c.name, lockText(got), lockText(c.want))
+		}
+	}
+}
+
+// The ByHost preferences of the person are read only through the no-follow open.
+func TestByHostIsAFileOfThePerson(t *testing.T) {
+	m := newRecordedMac()
+	var read []string
+	person := &personReadingMac{recordedMac: m, read: &read}
+	if got := screenLock(context.Background(), person, Input{Person: "501"}); !reflect.DeepEqual(got, lockAfter(5)) {
+		t.Fatalf("lock %s", lockText(got))
+	}
+	if len(read) != 1 || read[0] != byHostPath {
+		t.Errorf("person files read: %v", read)
+	}
+}
+
+type personReadingMac struct {
+	*recordedMac
+	read *[]string
+}
+
+func (p *personReadingMac) readPersonFile(file personFile, limit int64) ([]byte, error) {
+	*p.read = append(*p.read, file.path())
+	return p.recordedMac.readPersonFile(file, limit)
 }

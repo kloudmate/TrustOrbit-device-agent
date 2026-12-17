@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows installer of the device agent, for WiX 5. build-msi.ps1 builds it once for each
+  platform, x64 and arm64, with the version and the folder of the binaries as variables.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="TrustOrbit Agent" Manufacturer="KloudMate" Version="$(var.Version)"
+           UpgradeCode="6a1f3e52-9c4b-4d7e-8f21-3b5d7c0a9e64" Scope="perMachine" InstallerVersion="500">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of TrustOrbit Agent is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <!--
+      WindowsBuild of Windows Installer gives the value of Windows 8.1 on Windows 10 and 11, so the
+      build comes from the registry. Windows 10 22H2 is build 19045.
+    -->
+    <Property Id="WINDOWS_CURRENT_BUILD">
+      <RegistrySearch Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR (WINDOWS_CURRENT_BUILD AND WINDOWS_CURRENT_BUILD &gt;= 19045)"
+            Message="TrustOrbit Agent needs Windows 10 22H2 or later." />
+<?if $(sys.BUILDARCH) = x64 ?>
+    <!-- Windows on ARM installs an x64 package under emulation. The arm64 package is the one for it. -->
+    <Property Id="NATIVE_ARCHITECTURE">
+      <RegistrySearch Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Session Manager\Environment" Name="PROCESSOR_ARCHITECTURE" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR NATIVE_ARCHITECTURE = &quot;AMD64&quot;"
+            Message="This package is for x64 devices. Install the arm64 package on this device." />
+<?endif?>
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="TrustOrbit" />
+    </StandardDirectory>
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DataFolder" Name="TrustOrbit">
+        <Directory Id="StoreFolder" Name="agent" />
+      </Directory>
+    </StandardDirectory>
+
+    <Feature Id="Agent" Title="TrustOrbit Agent">
+      <ComponentRef Id="Service" />
+      <ComponentRef Id="UserPart" />
+    </Feature>
+
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="Service" Guid="d3c4a7e1-52b8-4f0a-9e6d-1c2b3a4f5e60" Bitness="always64">
+        <File Id="AgentdExe" Name="agentd.exe" Source="$(var.BinDir)\agentd.exe" KeyPath="yes" />
+        <ServiceInstall Name="TrustOrbitAgent" DisplayName="TrustOrbit Agent"
+                        Description="Reads the security settings of this device and reports them to its organization."
+                        Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes">
+          <ServiceConfigFailureActions OnInstall="yes" OnReinstall="yes" ResetPeriod="86400">
+            <Failure Action="restart" Delay="60000" />
+            <Failure Action="restart" Delay="60000" />
+            <Failure Action="restart" Delay="300000" />
+          </ServiceConfigFailureActions>
+        </ServiceInstall>
+        <ServiceControl Id="Service" Name="TrustOrbitAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
+        <!-- The source of both parts, with the message file that eventlog.InstallAsEventCreate names. -->
+        <RegistryKey Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\TrustOrbitAgent">
+          <RegistryValue Name="EventMessageFile" Type="expandable" Value="%SystemRoot%\System32\EventCreate.exe" />
+          <RegistryValue Name="TypesSupported" Type="integer" Value="7" />
+        </RegistryKey>
+        <!-- The token store goes with the service. The hardware fingerprint file of the device stays. -->
+        <RemoveFile Id="StoreFiles" Directory="StoreFolder" Name="*" On="uninstall" />
+        <RemoveFolder Id="StoreFolder" Directory="StoreFolder" On="uninstall" />
+        <RemoveFolder Id="DataFolder" Directory="DataFolder" On="uninstall" />
+      </Component>
+      <Component Id="UserPart" Guid="8e2f6b19-0a7d-4c35-b1e4-6d9a2c8f7b03" Bitness="always64">
+        <File Id="AgentExe" Name="agent.exe" Source="$(var.BinDir)\agent.exe" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="TrustOrbit Agent"
+                       Type="string" Value="&quot;[#AgentExe]&quot;" />
+      </Component>
+    </DirectoryRef>
+
+    <!--
+      prepare makes %ProgramData%\TrustOrbit\agent as LocalSystem under the rule of the token store,
+      owner SYSTEM and a protected ACL, and fails on a folder that breaks it or on a reparse point.
+      Its failure rolls the install back.
+    -->
+    <CustomAction Id="PrepareStore" FileRef="AgentdExe" ExeCommand="prepare" Execute="deferred" Impersonate="no" Return="check" />
+    <!-- Starts the user part in the session of the person who installs, when the install has a UI. -->
+    <CustomAction Id="StartUserPart" Directory="INSTALLFOLDER" ExeCommand="&quot;[#AgentExe]&quot;" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="PrepareStore" Before="StartServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="StartUserPart" After="InstallFinalize" Condition="NOT REMOVE~=&quot;ALL&quot; AND UILevel &gt;= 3" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
