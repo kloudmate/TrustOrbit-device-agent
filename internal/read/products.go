@@ -6,35 +6,43 @@ import (
 )
 
 // Product is one listed product: its bundle IDs on macOS and its display names on Windows. A
-// change of a list is a new agent version.
+// change of a list is a new agent version. Each product names the source that shows its IDs and
+// names, so a later change can check them again.
 type Product struct {
 	Name         string
 	BundleIDs    []string
 	DisplayNames []string
+	Source       string
 }
 
 // PasswordManagers are the listed password managers. The agent reads only whether one is
 // installed, never anything from it. The Passwords app of macOS is on each Mac, so it is not
-// listed: it would prove nothing.
+// listed: it would prove nothing. Dashlane is not listed: it runs only in the browser.
 var PasswordManagers = []Product{
-	{Name: "1Password", BundleIDs: []string{"com.1password.1password", "com.agilebits.onepassword7"}, DisplayNames: []string{"1Password"}},
-	{Name: "Bitwarden", BundleIDs: []string{"com.bitwarden.desktop"}, DisplayNames: []string{"Bitwarden"}},
-	{Name: "Dashlane", DisplayNames: []string{"Dashlane"}},
-	{Name: "KeePass", DisplayNames: []string{"KeePass Password Safe"}},
-	{Name: "KeePassXC", BundleIDs: []string{"org.keepassxc.keepassxc"}, DisplayNames: []string{"KeePassXC"}},
-	{Name: "Keeper", DisplayNames: []string{"Keeper Password Manager"}},
-	{Name: "LastPass", BundleIDs: []string{"com.lastpass.LastPass"}, DisplayNames: []string{"LastPass"}},
-	{Name: "NordPass", BundleIDs: []string{"com.nordsec.nordpass"}, DisplayNames: []string{"NordPass"}},
-	{Name: "Proton Pass", BundleIDs: []string{"me.proton.pass.electron"}, DisplayNames: []string{"Proton Pass"}},
-	{Name: "RoboForm", DisplayNames: []string{"RoboForm"}},
+	{Name: "1Password", BundleIDs: []string{"com.1password.1password", "com.agilebits.onepassword7"}, DisplayNames: []string{"1Password"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/1password"},
+	{Name: "Bitwarden", BundleIDs: []string{"com.bitwarden.desktop"}, DisplayNames: []string{"Bitwarden"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/bitwarden"},
+	{Name: "Enpass", BundleIDs: []string{"in.sinew.Enpass-Desktop.App"}, DisplayNames: []string{"Enpass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/enpass"},
+	{Name: "KeePass", DisplayNames: []string{"KeePass Password Safe"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/keepass"},
+	{Name: "KeePassXC", BundleIDs: []string{"org.keepassxc.keepassxc"}, DisplayNames: []string{"KeePassXC"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/keepassxc"},
+	{Name: "Keeper", BundleIDs: []string{"com.keepersecurity.passwordmanager"}, DisplayNames: []string{"Keeper Password Manager"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/keeper-password-manager"},
+	{Name: "LastPass", BundleIDs: []string{"com.lastpass.lastpassmacdesktop", "com.lastpass.LastPass"}, DisplayNames: []string{"LastPass Universal Windows Installer", "LastPass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/lastpass"},
+	{Name: "MacPass", BundleIDs: []string{"com.hicknhacksoftware.MacPass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/macpass"},
+	{Name: "NordPass", BundleIDs: []string{"com.nordsec.nordpass"}, DisplayNames: []string{"NordPass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/nordpass"},
+	{Name: "Proton Pass", BundleIDs: []string{"me.proton.pass.electron"}, DisplayNames: []string{"Proton Pass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/proton-pass"},
+	{Name: "RoboForm", BundleIDs: []string{"com.sibersystems.RoboFormMac", "com.SiberSystems.RoboForm"}, DisplayNames: []string{"RoboForm"}, Source: "https://github.com/Homebrew/homebrew-cask/blob/main/Casks/r/roboform.rb"},
+	{Name: "Strongbox", BundleIDs: []string{"com.markmcguill.strongbox.mac.pro"}, Source: "https://doesitarm.com/app/strongbox"},
 }
 
 // Antivirus are the listed antivirus products of macOS. Windows reads the Security Center
 // instead. XProtect is on each Mac, so it is not listed.
 var Antivirus = []Product{
-	{Name: "Microsoft Defender", BundleIDs: []string{"com.microsoft.wdav"}},
-	{Name: "CrowdStrike Falcon", BundleIDs: []string{"com.crowdstrike.falcon.App"}},
-	{Name: "Malwarebytes", BundleIDs: []string{"com.malwarebytes.mbam.frontend.application"}},
+	{Name: "Microsoft Defender", BundleIDs: []string{"com.microsoft.wdav"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/microsoft-defender"},
+	{Name: "CrowdStrike Falcon", BundleIDs: []string{"com.crowdstrike.falcon.App"}, Source: "https://www.ninjaone.com/docs/apple-macos-custom-payloads/macos-mdm-crowdstrike-falcon-configuration/"},
+	{Name: "Malwarebytes", BundleIDs: []string{"com.malwarebytes.mbam.frontend.application"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/malwarebytes"},
+	{Name: "SentinelOne", BundleIDs: []string{"com.sentinelone.extensions-wrapper"}, Source: "https://support.addigy.com/hc/en-us/articles/4403549704723"},
+	{Name: "Cortex XDR", BundleIDs: []string{"com.paloaltonetworks.cortex.app"}, Source: "https://cortex-docs.paloaltonetworks.com/cortex-xdr-agent/9.0/cortex-xdr-agent-for-macos/install-the-cortex-xdr-agent-for-mac/install-the-cortex-xdr-agent-using-jamf"},
+	{Name: "Jamf Protect", BundleIDs: []string{"com.jamf.protect.daemon"}, Source: "https://doesitarm.com/app/jamf-protect"},
+	{Name: "Trend Micro", BundleIDs: []string{"com.trendmicro.tmsm.MainUI"}, Source: "https://success.trendmicro.com/en-us/solution/ka-0011072"},
 }
 
 // MatchesDisplayName tells whether a Windows display name is one of the product, in any case:

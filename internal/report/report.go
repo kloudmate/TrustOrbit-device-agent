@@ -90,6 +90,10 @@ var versionPattern = regexp.MustCompile(`^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
 
 const maxLockMinutes = 1440
 
+// The region keeps only a report read after the last one it took, so two reads within one second
+// need the milliseconds to stay apart: the session lock arrives right after the first report.
+const reportedAtLayout = "2006-01-02T15:04:05.000Z"
+
 // Build makes the report of one read. A value outside the published list becomes null and goes on
 // NotRead, so the agent never guesses a value and never sends a report that the region refuses.
 func Build(in BuildInput) (Report, error) {
@@ -102,7 +106,7 @@ func Build(in BuildInput) (Report, error) {
 	}
 	r := Report{
 		SchemaVersion:   SchemaVersion,
-		ReportedAt:      in.ReadAt.UTC().Format("2006-01-02T15:04:05Z"),
+		ReportedAt:      in.ReadAt.UTC().Format(reportedAtLayout),
 		AgentVersion:    in.AgentVersion,
 		OS:              osValue,
 		DiskEncryption:  in.Reads.DiskEncryption,

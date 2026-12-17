@@ -227,6 +227,32 @@ func TestReportsOnChangeOrAtTheInterval(t *testing.T) {
 	}
 }
 
+// The session lock reaches the service right after the report of the enrollment. The region keeps
+// only a report read after the last one it took, so the second report carries a later time.
+func TestSessionLockReportAfterTheEnrollmentIsLater(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.now = w.now.Add(107 * time.Millisecond)
+	w.reads.ScreenLock = &report.ScreenLock{On: true, Minutes: new(int)}
+	w.service.cycle(context.Background(), wakeSession)
+	if w.region.count() != 2 {
+		t.Fatalf("%d reports, want the enrollment report and the session lock report", w.region.count())
+	}
+	var times [2]time.Time
+	for i, sent := range w.region.reports {
+		text, _ := sent["reportedAt"].(string)
+		at, err := time.Parse(time.RFC3339Nano, text)
+		if err != nil {
+			t.Fatalf("reportedAt %q: %v", text, err)
+		}
+		times[i] = at
+	}
+	if !times[1].After(times[0]) {
+		t.Errorf("the session lock report at %s is not after the enrollment report at %s", times[1], times[0])
+	}
+}
+
 func TestIntervalStaysInTheBuiltInRange(t *testing.T) {
 	for answer, want := range map[int]int{0: 1, -5: 1, 6: 6, 48: 24, 1 << 30: 24} {
 		w := newWorld(t)
@@ -261,6 +287,29 @@ func TestRevokedTokenIsDropped(t *testing.T) {
 	w.service.cycle(context.Background(), wakeTick)
 	if w.region.count() != 1 {
 		t.Errorf("%d reports after the revoke, want none after the first", w.region.count())
+	}
+}
+
+// After a revoke, the menu still shows the time of the last accepted report until the next sign-in.
+func TestLastReportOutlivesADroppedToken(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	accepted := w.now
+	w.now = w.now.Add(time.Hour)
+	w.reads.DiskEncryption = nil
+	w.region.answer(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeTick)
+	status := w.service.Status()
+	if status.State != channel.StateNeedsSignIn || status.LastReportAt != accepted.UTC().Format(time.RFC3339) {
+		t.Errorf("state %s, last report %q, want needs_sign_in and %s", status.State, status.LastReportAt, accepted.UTC().Format(time.RFC3339))
+	}
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+	w.now = w.now.Add(time.Minute)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	if got := w.service.Status().LastReportAt; got != w.now.UTC().Format(time.RFC3339) {
+		t.Errorf("last report %q after the next sign-in, want %s", got, w.now.UTC().Format(time.RFC3339))
 	}
 }
 
