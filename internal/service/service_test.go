@@ -290,6 +290,29 @@ func TestRevokedTokenIsDropped(t *testing.T) {
 	}
 }
 
+// After a revoke, the menu still shows the time of the last accepted report until the next sign-in.
+func TestLastReportOutlivesADroppedToken(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	accepted := w.now
+	w.now = w.now.Add(time.Hour)
+	w.reads.DiskEncryption = nil
+	w.region.answer(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeTick)
+	status := w.service.Status()
+	if status.State != channel.StateNeedsSignIn || status.LastReportAt != accepted.UTC().Format(time.RFC3339) {
+		t.Errorf("state %s, last report %q, want needs_sign_in and %s", status.State, status.LastReportAt, accepted.UTC().Format(time.RFC3339))
+	}
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+	w.now = w.now.Add(time.Minute)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	if got := w.service.Status().LastReportAt; got != w.now.UTC().Format(time.RFC3339) {
+		t.Errorf("last report %q after the next sign-in, want %s", got, w.now.UTC().Format(time.RFC3339))
+	}
+}
+
 func TestOtherRefusalsKeepTheToken(t *testing.T) {
 	cases := []struct {
 		status int
