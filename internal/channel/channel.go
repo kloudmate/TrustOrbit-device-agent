@@ -38,7 +38,7 @@ const (
 	ErrorFailed       = "failed"
 )
 
-// The states of the laptop in a status answer.
+// The states of the device in a status answer.
 const (
 	StateNeedsSignIn = "needs_sign_in"
 	StateReporting   = "reporting"
@@ -65,8 +65,8 @@ type TokenRequest struct {
 	DeviceToken      string `json:"deviceToken"`
 	OrganizationID   string `json:"organizationId"`
 	OrganizationName string `json:"organizationName"`
-	LaptopID         string `json:"laptopId"`
-	LaptopName       string `json:"laptopName"`
+	ItemID           string `json:"itemId"`
+	DeviceName       string `json:"deviceName"`
 	IntervalHours    int    `json:"intervalHours"`
 	LatestVersion    string `json:"latestVersion"`
 }
@@ -76,7 +76,7 @@ type Status struct {
 	DeviceID         string `json:"deviceId"`
 	PublicKey        string `json:"publicKey"`
 	DefaultName      string `json:"defaultName"`
-	LaptopName       string `json:"laptopName"`
+	DeviceName       string `json:"deviceName"`
 	OrganizationName string `json:"organizationName"`
 	LastReportAt     string `json:"lastReportAt"`
 	UpdateAvailable  bool   `json:"updateAvailable"`
@@ -115,7 +115,7 @@ type Rules struct {
 
 // Admit lets a peer talk to the service. Each check holds together: the signature proves the code,
 // the path pins the install, and the console checks keep background, remote and run-as sessions
-// out. So only the person at the console signs a laptop in.
+// out. So only the person at the console signs a device in.
 func Admit(p Peer, r Rules) error {
 	switch {
 	case r.UserPartPath == "":

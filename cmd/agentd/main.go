@@ -1,7 +1,7 @@
 //go:build darwin || windows
 
 // Command agentd is the service of the device agent: a LaunchDaemon on macOS and a LocalSystem
-// service on Windows. It reads the laptop, keeps the device token and sends the reports.
+// service on Windows. It reads the device, keeps the device token and sends the reports.
 package main
 
 import (
@@ -108,8 +108,8 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 
 var nameCharacters = regexp.MustCompile(`[^\p{L}\p{N} '.()-]`)
 
-// computerName gives the name that the sign-in page offers for the laptop, within the rule of a
-// laptop name. It never goes into a report.
+// computerName gives the name that the sign-in page offers for the device, within the rule of a
+// device name. It never goes into a report.
 func computerName() string {
 	name, err := os.Hostname()
 	if err != nil {

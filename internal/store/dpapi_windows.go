@@ -245,7 +245,7 @@ func blobOf(b []byte) *windows.DataBlob {
 }
 
 // protect encrypts for the account of the process, without CRYPTPROTECT_LOCAL_MACHINE: as
-// LocalSystem only SYSTEM can decrypt the blob, not each account of the laptop.
+// LocalSystem only SYSTEM can decrypt the blob, not each account of the device.
 func protect(plain, entropy []byte) ([]byte, error) {
 	var out windows.DataBlob
 	if err := windows.CryptProtectData(blobOf(plain), nil, blobOf(entropy), 0, nil, windows.CRYPTPROTECT_UI_FORBIDDEN, &out); err != nil {

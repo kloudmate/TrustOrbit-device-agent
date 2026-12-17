@@ -52,7 +52,7 @@ func TestEnrollment(t *testing.T) {
 	if e, err := s.Enrollment(); e != nil || err != nil {
 		t.Fatalf("a fresh store gave %v %v", e, err)
 	}
-	want := Enrollment{DeviceToken: "us.token", OrganizationID: "org", LaptopID: "itm", LocalAccount: "501", IntervalHours: 24}
+	want := Enrollment{DeviceToken: "us.token", OrganizationID: "org", ItemID: "itm", LocalAccount: "501", IntervalHours: 24}
 	if err := s.SaveEnrollment(want); err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +147,7 @@ func TestPersonValuesAreKeptWithTheEnrollment(t *testing.T) {
 }
 
 // The stored names of the person values are part of the store, so a rename in the code never
-// loses the kept values of a laptop.
+// loses the kept values of a device.
 func TestPersonValuesKeepTheirStoredNames(t *testing.T) {
 	vault := newMemVault()
 	minutes := 5

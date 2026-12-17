@@ -1,6 +1,6 @@
 # TrustOrbit device agent
 
-The device agent reports the security settings of a laptop to TrustOrbit, so a company can show auditors that its laptops are encrypted, locked and up to date. It runs on macOS and Windows. It only reads, and it sends only the fields on a published list.
+The device agent reports the security settings of a device, a laptop or desktop computer, to TrustOrbit, so a company can show auditors that its devices are encrypted, locked and up to date. It runs on macOS and Windows. It only reads, and it sends only the fields on a published list.
 
 The agent is under development. No release exists yet.
 
@@ -28,11 +28,11 @@ The agent is under development. No release exists yet.
 The agent has two parts:
 
 - **The service** runs as a LaunchDaemon on macOS and as a LocalSystem service on Windows. It reads the settings and sends a report at the interval that the organization sets, from 1 to 24 hours.
-- **The user part** runs in the session of the person at the laptop. It shows a menu icon and the sign-in page.
+- **The user part** runs in the session of the person at the device. It shows a menu icon and the sign-in page.
 
 A person signs in inside the agent, with single sign-on or an email code. The user part hands the device token to the service over a local channel: a Unix socket on macOS, a named pipe on Windows. Each end checks the other before it trusts it. The service keeps the token in the System keychain on macOS and with DPAPI on Windows.
 
-Only the person at the console can sign in a laptop. On Windows, a Remote Desktop session cannot sign one in. The agent has no sign-out. Its token ends when the laptop moves to another person, when an Owner or Admin revokes it, or when the person leaves the organization.
+Only the person at the console can sign in a device. On Windows, a Remote Desktop session cannot sign one in. The agent has no sign-out. Its token ends when the device moves to another person, when an Owner or Admin revokes it, or when the person leaves the organization.
 
 ## Supported systems
 
@@ -43,7 +43,7 @@ The installer refuses an older system.
 
 ## Install
 
-A person downloads the installer from "Your devices" in TrustOrbit, once an Owner or Admin has turned on the device agent. Uninstalling needs administrator rights on the laptop.
+A person downloads the installer from "Your devices" in TrustOrbit, once an Owner or Admin has turned on the device agent. Uninstalling needs administrator rights on the device.
 
 ## Build from source
 

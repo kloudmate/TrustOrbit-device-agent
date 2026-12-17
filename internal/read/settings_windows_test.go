@@ -102,7 +102,7 @@ func (r *recordedRegistry) subkeyNames(path string, max int) ([]string, error) {
 	return names, nil
 }
 
-// personSID is a made-up SID of the laptop's person.
+// personSID is a made-up SID of the device's person.
 const personSID = "S-1-5-21-1111111111-2222222222-3333333333-1001"
 
 const personHive = `HKU\` + personSID
@@ -450,7 +450,7 @@ func TestUnreadValuesGoOnNotRead(t *testing.T) {
 	}
 }
 
-func TestReadsOfARecordedLaptop(t *testing.T) {
+func TestReadsOfARecordedDevice(t *testing.T) {
 	values := windows11Home()
 	set(values, personHive+`\Control Panel\Desktop`, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
 	reads, _ := readValues(context.Background(),

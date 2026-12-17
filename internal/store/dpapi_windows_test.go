@@ -44,7 +44,7 @@ func TestDPAPIVaultRoundTrip(t *testing.T) {
 }
 
 // The file holds a DPAPI blob for the account only: no plain secret, and no machine scope, which
-// would let each account of the laptop decrypt it.
+// would let each account of the device decrypt it.
 func TestDPAPIBlobIsForTheAccountOnly(t *testing.T) {
 	v := dpapiVault{dir: t.TempDir()}
 	secret := []byte("us.SECRETSECRETSECRETSECRETSECRETSECRETSECRE")

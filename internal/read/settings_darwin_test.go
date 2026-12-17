@@ -385,7 +385,7 @@ func lockText(l *report.ScreenLock) string {
 	return fmt.Sprintf("on %v after %d minutes", l.On, *l.Minutes)
 }
 
-// The lock is that of the person who signed the laptop in. With no person, or a person that is no
+// The lock is that of the person who signed the device in. With no person, or a person that is no
 // uid, nothing names the preferences to read.
 func TestScreenLockWithoutAPersonIsNull(t *testing.T) {
 	for _, person := range []string{"", "anna", "S-1-5-21-1-2-3-1001", "501/../0"} {

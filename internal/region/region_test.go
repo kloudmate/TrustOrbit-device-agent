@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	orgID    = "org_2a3b4c5d6e7f8g"
-	laptopID = "itm_2a3b4c5d6e7f8h"
-	token    = "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
+	orgID  = "org_2a3b4c5d6e7f8g"
+	itemID = "itm_2a3b4c5d6e7f8h"
+	token  = "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
 )
 
 func testReport(t *testing.T) report.Report {
@@ -40,14 +40,14 @@ func send(t *testing.T, handler http.HandlerFunc) (Answer, error) {
 		Region:         Region{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"},
 		DeviceToken:    token,
 		OrganizationID: orgID,
-		LaptopID:       laptopID,
+		ItemID:         itemID,
 		Report:         testReport(t),
 	})
 }
 
 func TestSendReport(t *testing.T) {
 	answer, err := send(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/organizations/"+orgID+"/laptops/"+laptopID+"/reports" {
+		if r.Method != http.MethodPost || r.URL.Path != "/organizations/"+orgID+"/devices/"+itemID+"/reports" {
 			t.Errorf("call %s %s", r.Method, r.URL.Path)
 		}
 		if r.Header.Get("Authorization") != "Bearer "+token {
@@ -160,12 +160,12 @@ func TestSendReportRefusesBadIDs(t *testing.T) {
 		t.Error("an ID off its pattern reached the region")
 	}))
 	defer server.Close()
-	for _, ids := range [][2]string{{"org_../../admin", laptopID}, {orgID, "itm_x/../../y"}} {
+	for _, ids := range [][2]string{{"org_../../admin", itemID}, {orgID, "itm_x/../../y"}} {
 		_, err := NewClient().SendReport(context.Background(), ReportInput{
 			Region:         Region{Name: "us", APIOrigin: server.URL},
 			DeviceToken:    token,
 			OrganizationID: ids[0],
-			LaptopID:       ids[1],
+			ItemID:         ids[1],
 			Report:         testReport(t),
 		})
 		if err == nil {

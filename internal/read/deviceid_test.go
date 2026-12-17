@@ -35,7 +35,7 @@ func TestDeviceIDOfAHardwareUUID(t *testing.T) {
 	}
 }
 
-// A placeholder UUID and two cloned UUIDs give laptops of their own, and a reinstall keeps the
+// A placeholder UUID and two cloned UUIDs give devices of their own, and a reinstall keeps the
 // fallback ID.
 func TestPlaceholderAndClonedUUIDs(t *testing.T) {
 	ids := map[string]bool{}
@@ -53,7 +53,7 @@ func TestPlaceholderAndClonedUUIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 		if ids[id] {
-			t.Errorf("uuid %q gave the ID of another laptop", uuid)
+			t.Errorf("uuid %q gave the ID of another device", uuid)
 		}
 		ids[id] = true
 		again, err := DeviceID(DeviceIDInput{UUID: uuid, FallbackPath: path})

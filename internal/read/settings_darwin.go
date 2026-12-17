@@ -44,7 +44,7 @@ type commandResult struct {
 	exit   int
 }
 
-// macAccount is the local account that signed the laptop in.
+// macAccount is the local account that signed the device in.
 type macAccount struct {
 	name string
 	home string

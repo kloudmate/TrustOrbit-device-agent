@@ -14,7 +14,7 @@ import (
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 )
 
-// FallbackIDPath keeps the random device ID of a laptop with a placeholder UUID.
+// FallbackIDPath keeps the random device ID of a device with a placeholder UUID.
 const FallbackIDPath = `C:\ProgramData\TrustOrbit\device-id`
 
 const (

@@ -28,7 +28,7 @@ var machineUninstallKeys = []string{
 }
 
 const (
-	// maxUninstallEntries bounds the programs of one Uninstall key. A laptop holds a few hundred.
+	// maxUninstallEntries bounds the programs of one Uninstall key. A device holds a few hundred.
 	maxUninstallEntries = 10000
 	// maxDisplayName bounds the name of a program that the list is matched against.
 	maxDisplayName = 256
@@ -43,7 +43,7 @@ type registryView interface {
 	subkeyNames(path string, max int) ([]string, error)
 }
 
-// personValues are the values read from the hive of the laptop's person. The hive is loaded only
+// personValues are the values read from the hive of the device's person. The hive is loaded only
 // while the person is logged on, so the service keeps the last of them: a logoff and a reboot
 // change no report.
 type personValues struct {
@@ -54,7 +54,7 @@ type personValues struct {
 }
 
 type personInput struct {
-	// person is the SID of the local account that signed the laptop in, empty before the sign-in.
+	// person is the SID of the local account that signed the device in, empty before the sign-in.
 	person string
 	kept   personValues
 }
@@ -71,7 +71,7 @@ type settingsReads struct {
 type hiveState int
 
 const (
-	// hiveUnknown: no person signed the laptop in, or the hive cannot be looked up.
+	// hiveUnknown: no person signed the device in, or the hive cannot be looked up.
 	hiveUnknown hiveState = iota
 	hiveLoaded
 	// hiveUnloaded: the person is logged off, so the kept values stand.
@@ -151,7 +151,7 @@ func autoUpdatesOf(reg registryView) *bool {
 	return boolOf(noAuto != 1 && options != 2)
 }
 
-// machineLockPolicy reads InactivityTimeoutSecs. A value above 0 locks the laptop for each person,
+// machineLockPolicy reads InactivityTimeoutSecs. A value above 0 locks the device for each person,
 // so it wins over the screen saver of the person. 0 or no value sets no lock.
 func machineLockPolicy(reg registryView) (*report.ScreenLock, bool, error) {
 	seconds, err := optionalInteger(reg, inactivityPolicyKey, "InactivityTimeoutSecs")

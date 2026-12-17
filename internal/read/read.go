@@ -3,7 +3,7 @@ package read
 import "github.com/kloudmate/trustorbit-device-agent/internal/report"
 
 type Input struct {
-	// Person is the local account that signed the laptop in: a uid on macOS, a SID on Windows. It
+	// Person is the local account that signed the device in: a uid on macOS, a SID on Windows. It
 	// is empty before the sign-in.
 	Person string
 	// Kept are the last values read from the person's own settings.

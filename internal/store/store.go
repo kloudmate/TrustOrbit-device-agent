@@ -41,16 +41,16 @@ type Vault interface {
 
 const maxItemBytes = 16 << 10
 
-// Enrollment is what the service keeps from the sign-in of the laptop, with the progress of its
+// Enrollment is what the service keeps from the sign-in of the device, with the progress of its
 // reports.
 type Enrollment struct {
 	DeviceToken      string `json:"deviceToken"`
 	Region           string `json:"region"`
 	OrganizationID   string `json:"organizationId"`
 	OrganizationName string `json:"organizationName"`
-	LaptopID         string `json:"laptopId"`
-	LaptopName       string `json:"laptopName"`
-	// LocalAccount is the local account that signed the laptop in: a uid on macOS, a SID on Windows.
+	ItemID           string `json:"itemId"`
+	DeviceName       string `json:"deviceName"`
+	// LocalAccount is the local account that signed the device in: a uid on macOS, a SID on Windows.
 	LocalAccount string `json:"localAccount"`
 	// PersonValues are the last values read from the settings of that account. They belong to the
 	// enrollment, so a new sign-in never carries the values of another person.
@@ -76,7 +76,7 @@ func New(vault Vault) *Store {
 	return &Store{vault: vault}
 }
 
-// Enrollment gives the enrollment, or nil when the laptop is not signed in. An unreadable item
+// Enrollment gives the enrollment, or nil when the device is not signed in. An unreadable item
 // counts as no token: the store removes it, so the next sign-in can store a new one.
 func (s *Store) Enrollment() (*Enrollment, error) {
 	var e Enrollment
@@ -100,7 +100,7 @@ func (s *Store) DropEnrollment() error {
 }
 
 // Identity gives the device key and the tick second, and makes both at the first start. An
-// unreadable identity is replaced: the region accepts a new key from the person of the laptop.
+// unreadable identity is replaced: the region accepts a new key from the person of the device.
 func (s *Store) Identity(random io.Reader) (Identity, error) {
 	var id Identity
 	found, err := s.load(ItemDeviceKey, &id)

@@ -26,7 +26,7 @@ import (
 
 const (
 	orgID    = "org_2a3b4c5d6e7f8g"
-	laptopID = "itm_2a3b4c5d6e7f8h"
+	itemID   = "itm_2a3b4c5d6e7f8h"
 	token    = "us.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ"
 	deviceID = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
 )
@@ -155,8 +155,8 @@ func (w *world) enroll(t *testing.T) {
 		DeviceToken:      token,
 		OrganizationID:   orgID,
 		OrganizationName: "Example",
-		LaptopID:         laptopID,
-		LaptopName:       "Anna's MacBook",
+		ItemID:           itemID,
+		DeviceName:       "Anna's MacBook",
 		IntervalHours:    24,
 		LatestVersion:    "0.1.0",
 	})
@@ -359,7 +359,7 @@ func TestStatus(t *testing.T) {
 	if !status.UpdateAvailable || status.LatestVersion != "9.0.0" || status.State != channel.StateReporting {
 		t.Errorf("status %+v", status)
 	}
-	if status.DeviceID != deviceID || status.LaptopName != "Anna's MacBook" || status.LastReportAt != "2026-12-15T10:00:00Z" {
+	if status.DeviceID != deviceID || status.DeviceName != "Anna's MacBook" || status.LastReportAt != "2026-12-15T10:00:00Z" {
 		t.Errorf("status %+v", status)
 	}
 	key, err := base64.RawURLEncoding.DecodeString(status.PublicKey)
@@ -373,13 +373,13 @@ func TestStatus(t *testing.T) {
 }
 
 func TestStoreTokenRefusesBadInput(t *testing.T) {
-	good := channel.TokenRequest{DeviceToken: token, OrganizationID: orgID, OrganizationName: "Example", LaptopID: laptopID, LaptopName: "Mac", IntervalHours: 24}
+	good := channel.TokenRequest{DeviceToken: token, OrganizationID: orgID, OrganizationName: "Example", ItemID: itemID, DeviceName: "Mac", IntervalHours: 24}
 	cases := map[string]func(*channel.TokenRequest){
 		"token of another region":    func(r *channel.TokenRequest) { r.DeviceToken = "eu" + token[2:] },
 		"short token":                func(r *channel.TokenRequest) { r.DeviceToken = "us.short" },
 		"organization off pattern":   func(r *channel.TokenRequest) { r.OrganizationID = "../x" },
-		"laptop off pattern":         func(r *channel.TokenRequest) { r.LaptopID = "itm_0" },
-		"long laptop name":           func(r *channel.TokenRequest) { r.LaptopName = strings.Repeat("a", 65) },
+		"device off pattern":         func(r *channel.TokenRequest) { r.ItemID = "itm_0" },
+		"long device name":           func(r *channel.TokenRequest) { r.DeviceName = strings.Repeat("a", 65) },
 		"latest version off pattern": func(r *channel.TokenRequest) { r.LatestVersion = "rm -rf" },
 	}
 	for name, change := range cases {
@@ -406,7 +406,7 @@ func TestAnswerOfAnOldTokenKeepsTheNewOne(t *testing.T) {
 	}
 	newToken := "us.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkj"
 	if err := w.service.StoreToken(console, channel.TokenRequest{
-		DeviceToken: newToken, OrganizationID: orgID, OrganizationName: "Example", LaptopID: laptopID, LaptopName: "Mac", IntervalHours: 24,
+		DeviceToken: newToken, OrganizationID: orgID, OrganizationName: "Example", ItemID: itemID, DeviceName: "Mac", IntervalHours: 24,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -500,7 +500,7 @@ func TestNoAnswerHoldsTheTokenOrTheKey(t *testing.T) {
 	}
 }
 
-// The read gets the person of the laptop and the kept values, and a change of the person values is
+// The read gets the person of the device and the kept values, and a change of the person values is
 // stored at once, also when no report is due, so a logoff right after it still reports them.
 func TestPersonValuesAreKeptWhenNoReportIsDue(t *testing.T) {
 	w := newWorld(t)

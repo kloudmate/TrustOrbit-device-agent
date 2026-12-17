@@ -1,4 +1,4 @@
-// Package read holds the reads of the laptop that the service makes: the device ID and the values
+// Package read holds the reads of the device that the service makes: the device ID and the values
 // of the published list.
 package read
 
@@ -19,17 +19,17 @@ const deviceIDPrefix = "trustorbit-device:v1:"
 var uuidPattern = regexp.MustCompile(`^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$`)
 
 type DeviceIDInput struct {
-	// UUID is the hardware UUID of the laptop, empty when the system holds none. A failed read
-	// never reaches here: the service stops, so one failed read never gives the laptop a second ID.
+	// UUID is the hardware UUID of the device, empty when the system holds none. A failed read
+	// never reaches here: the service stops, so one failed read never gives the device a second ID.
 	UUID string
-	// FallbackPath keeps the random ID of a laptop whose UUID is a placeholder. The uninstall
+	// FallbackPath keeps the random ID of a device whose UUID is a placeholder. The uninstall
 	// leaves it, so a reinstall keeps the ID.
 	FallbackPath string
 	Random       io.Reader
 }
 
-// DeviceID gives the ID of the laptop: a SHA-256 of a fixed prefix and the hardware UUID, so a
-// reinstall keeps the laptop and the raw UUID never leaves it. A missing or placeholder UUID gets
+// DeviceID gives the ID of the device: a SHA-256 of a fixed prefix and the hardware UUID, so a
+// reinstall keeps the device and the raw UUID never leaves it. A missing or placeholder UUID gets
 // 32 random bytes, drawn once and kept, so machines with a shared placeholder get IDs of their own.
 func DeviceID(in DeviceIDInput) (string, error) {
 	uuid := strings.ToUpper(strings.TrimSpace(in.UUID))
@@ -51,7 +51,7 @@ func hashID(source string) string {
 var seedPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // fallbackSeed reads the kept random bytes, or draws and keeps them. A kept file that is not 32
-// bytes of hex fails: drawing again would give the laptop a second ID.
+// bytes of hex fails: drawing again would give the device a second ID.
 func fallbackSeed(path string, random io.Reader) (string, error) {
 	text, err := os.ReadFile(path)
 	if err == nil {
