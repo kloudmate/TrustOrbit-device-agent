@@ -96,7 +96,8 @@ func TestSignInCalls(t *testing.T) {
 		t.Errorf("sso body %v", sso)
 	}
 	enroll := (*calls)[5].body
-	if enroll["move"] != true || enroll["os"].(map[string]any)["edition"] != nil || len(enroll) != 7 {
+	if enroll["move"] != true || enroll["os"].(map[string]any)["edition"] != nil || len(enroll) != 7 ||
+		enroll["hardwareFingerprint"] != "d" {
 		t.Errorf("enroll body %v", enroll)
 	}
 }

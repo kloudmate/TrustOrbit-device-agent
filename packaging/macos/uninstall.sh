@@ -1,6 +1,6 @@
 #!/bin/sh
 # Removes the agent: the service, the user part, the plists, the channel folder and the token store.
-# It needs administrator rights. The fallback hardware fingerprint stays, so a reinstall keeps the device.
+# It needs administrator rights. The fallback seed of the hardware fingerprint stays, so a reinstall keeps the device.
 set -eu
 
 if [ "$(/usr/bin/id -u)" -ne 0 ]; then

@@ -14,7 +14,8 @@ import (
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 )
 
-// FallbackIDPath keeps the random hardware fingerprint of a device with a placeholder UUID.
+// FallbackIDPath keeps the random seed of the hardware fingerprint of a device with a
+// placeholder UUID.
 const FallbackIDPath = `C:\ProgramData\TrustOrbit\device-id`
 
 const (

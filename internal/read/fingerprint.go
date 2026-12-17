@@ -57,7 +57,7 @@ func fallbackSeed(path string, random io.Reader) (string, error) {
 	if err == nil {
 		seed := strings.TrimSpace(string(text))
 		if !seedPattern.MatchString(seed) {
-			return "", errors.New("the kept hardware fingerprint file is not 32 bytes of hex")
+			return "", errors.New("the kept fallback seed file is not 32 bytes of hex")
 		}
 		return seed, nil
 	}

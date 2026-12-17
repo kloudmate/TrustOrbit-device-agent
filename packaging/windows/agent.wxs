@@ -59,7 +59,7 @@
           <RegistryValue Name="EventMessageFile" Type="expandable" Value="%SystemRoot%\System32\EventCreate.exe" />
           <RegistryValue Name="TypesSupported" Type="integer" Value="7" />
         </RegistryKey>
-        <!-- The token store goes with the service. The hardware fingerprint file of the device stays. -->
+        <!-- The token store goes with the service. The fallback seed file of the hardware fingerprint stays. -->
         <RemoveFile Id="StoreFiles" Directory="StoreFolder" Name="*" On="uninstall" />
         <RemoveFolder Id="StoreFolder" Directory="StoreFolder" On="uninstall" />
         <RemoveFolder Id="DataFolder" Directory="DataFolder" On="uninstall" />
