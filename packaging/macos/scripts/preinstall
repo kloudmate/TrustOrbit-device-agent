@@ -6,15 +6,22 @@ set -eu
 DAEMON_LABEL=com.kloudmate.trustorbit.agent
 AGENT_LABEL=com.kloudmate.trustorbit.agent.user
 
+# loaded reads the job list of a domain. Asking launchd for a label that it does not hold makes it log
+# an error line, which a fresh install would leave behind.
+loaded() {
+	/bin/launchctl print "$1" 2>/dev/null | /usr/bin/grep -Eq "[[:space:]]$2\$"
+}
+
 stop() {
-	target=$1
-	if /bin/launchctl print "$target" >/dev/null 2>&1; then
-		/bin/launchctl bootout "$target" || echo "launchctl bootout $target failed" >&2
+	domain=$1
+	label=$2
+	if loaded "$domain" "$label"; then
+		/bin/launchctl bootout "$domain/$label" || echo "launchctl bootout $domain/$label failed" >&2
 		tries=0
-		while /bin/launchctl print "$target" >/dev/null 2>&1; do
+		while loaded "$domain" "$label"; do
 			tries=$((tries + 1))
 			if [ "$tries" -gt 30 ]; then
-				echo "$target is still loaded" >&2
+				echo "$domain/$label is still loaded" >&2
 				exit 1
 			fi
 			/bin/sleep 1
@@ -23,6 +30,6 @@ stop() {
 }
 
 for uid in $(/usr/bin/pgrep -x loginwindow | /usr/bin/xargs -n1 /bin/ps -o uid= -p 2>/dev/null); do
-	stop "gui/$uid/$AGENT_LABEL"
+	stop "gui/$uid" "$AGENT_LABEL"
 done
-stop "system/$DAEMON_LABEL"
+stop system "$DAEMON_LABEL"
