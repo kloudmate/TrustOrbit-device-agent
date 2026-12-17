@@ -23,9 +23,6 @@ var (
 	lockImmediatePattern = regexp.MustCompile(`(?m)\bscreenLock delay is immediate\s*$`)
 	lockOffPattern       = regexp.MustCompile(`(?m)\bscreenLock is off\s*$`)
 	idlePattern          = regexp.MustCompile(`^([0-9]{1,5})\n?$`)
-	// defaults names a key that is not held in one of these ways, by macOS version. Any other end
-	// of defaults is a failed read.
-	notHeldPattern = regexp.MustCompile(`does not exist|Could not find key 'idleTime'`)
 )
 
 func sessionScreenLock(ctx context.Context, sys sessionSystem) *SessionLock {
@@ -51,28 +48,30 @@ func sessionScreenLock(ctx context.Context, sys sessionSystem) *SessionLock {
 	default:
 		return nil
 	}
-	idle, err := sys.run(ctx, program{path: "/usr/bin/defaults", args: []string{"-currentHost", "read", "com.apple.screensaver", "idleTime"}, combined: true})
-	switch {
-	case err != nil:
-		return nil
-	case idle.exit == 1 && notHeldPattern.Match(idle.stdout):
-	case idle.exit == 0:
-		m := idlePattern.FindSubmatch(bytes.TrimSpace(idle.stdout))
-		if m == nil {
-			return nil
-		}
-		seconds, err := strconv.Atoi(string(m[1]))
-		if err != nil {
-			return nil
-		}
-		lock.IdleSeconds = floatOf(seconds)
-	default:
-		return nil
-	}
+	lock.IdleSeconds = sessionIdleSeconds(ctx, sys)
 	if !lock.Valid() {
 		return nil
 	}
 	return &lock
+}
+
+// sessionIdleSeconds reads the idle time of the screen saver of the session. A key that is not
+// held, in the words of any macOS version, and a read that fails both give nil: the lock that
+// sysadminctl gave stays, with no idle time.
+func sessionIdleSeconds(ctx context.Context, sys sessionSystem) *float64 {
+	idle, err := sys.run(ctx, program{path: "/usr/bin/defaults", args: []string{"-currentHost", "read", "com.apple.screensaver", "idleTime"}, combined: true})
+	if err != nil || idle.exit != 0 {
+		return nil
+	}
+	m := idlePattern.FindSubmatch(bytes.TrimSpace(idle.stdout))
+	if m == nil {
+		return nil
+	}
+	seconds, err := strconv.Atoi(string(m[1]))
+	if err != nil || seconds > maxSessionSeconds {
+		return nil
+	}
+	return floatOf(seconds)
 }
 
 func floatOf(n int) *float64 {

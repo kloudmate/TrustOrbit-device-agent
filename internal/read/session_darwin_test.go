@@ -46,7 +46,8 @@ func TestSessionScreenLock(t *testing.T) {
 			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
 		{"a delay and no idle time held, as macOS 27.3 says it", recordedSession{sysadminctl: said(recorded), idleRead: {result: commandResult{stdout: []byte(notHeld27), exit: 1}}},
 			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
-		{"another error of defaults", recordedSession{sysadminctl: said(recorded), idleRead: {result: commandResult{stdout: []byte("Error: Could not read domain\n"), exit: 1}}}, nil},
+		{"another error of defaults keeps the lock of sysadminctl", recordedSession{sysadminctl: said(recorded), idleRead: {result: commandResult{stdout: []byte("Error: Could not read domain\n"), exit: 1}}},
+			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
 		{"a delay and an idle time", recordedSession{sysadminctl: said(recorded), idleRead: said("600\n")},
 			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300), IdleSeconds: seconds(600)}},
 		{"an immediate lock", recordedSession{sysadminctl: said("sysadminctl[1:2] screenLock delay is immediate\n"), idleRead: said("0\n")},
@@ -57,9 +58,14 @@ func TestSessionScreenLock(t *testing.T) {
 		{"an unknown answer of sysadminctl", recordedSession{sysadminctl: said("screenLock status unknown\n"), idleRead: said("300\n")}, nil},
 		{"two answers of sysadminctl", recordedSession{sysadminctl: said("screenLock is off\nscreenLock delay is 5 seconds\n"), idleRead: said("300\n")}, nil},
 		{"a delay past one day", recordedSession{sysadminctl: said("screenLock delay is 90000 seconds\n"), idleRead: said("300\n")}, nil},
-		{"a failed idle read is no idle time held", recordedSession{sysadminctl: said(recorded), idleRead: {result: commandResult{exit: 1}}}, nil},
-		{"an idle time that is no number", recordedSession{sysadminctl: said(recorded), idleRead: said("1200.5\n")}, nil},
-		{"defaults that did not run", recordedSession{sysadminctl: said(recorded), idleRead: {err: errors.New("timeout")}}, nil},
+		{"a failed idle read keeps the lock of sysadminctl", recordedSession{sysadminctl: said(recorded), idleRead: {result: commandResult{exit: 1}}},
+			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
+		{"an idle time that is no number keeps the lock of sysadminctl", recordedSession{sysadminctl: said(recorded), idleRead: said("1200.5\n")},
+			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
+		{"an idle time past one day keeps the lock of sysadminctl", recordedSession{sysadminctl: said(recorded), idleRead: said("90000\n")},
+			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
+		{"defaults that did not run keeps the lock of sysadminctl", recordedSession{sysadminctl: said(recorded), idleRead: {err: errors.New("timeout")}},
+			&SessionLock{AskForPassword: ask(true), DelaySeconds: seconds(300)}},
 	}
 	for _, c := range cases {
 		if got := sessionScreenLock(context.Background(), c.session); !reflect.DeepEqual(got, c.want) {
