@@ -9,15 +9,21 @@ import (
 	"strconv"
 )
 
-// plistValue is one top-level value of a property list. A dict, an array, a date or data keeps
-// only its kind, as no read needs more.
+// plistValue is one value of a property list. A date or data keeps only its kind, as no read
+// needs more.
 type plistValue struct {
-	kind string
-	text string
+	kind  string
+	text  string
+	dict  plistDict
+	array []plistValue
 }
 
-// plistDict is the top-level dict of a property list.
+// plistDict is a dict of a property list.
 type plistDict map[string]plistValue
+
+// maxPlistDepth bounds the nesting of dicts and arrays that a parse keeps. A deeper one keeps
+// only its kind, so an untrusted list cannot make the parse recurse without end.
+const maxPlistDepth = 8
 
 // xmlPlist tells whether the bytes are an XML property list, which needs no conversion.
 func xmlPlist(data []byte) bool {
@@ -29,66 +35,100 @@ func xmlPlist(data []byte) bool {
 func parsePlist(data []byte) (plistDict, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	dec.Strict = true
-	depth := 0
+	for _, want := range []string{"plist", "dict"} {
+		var start xml.StartElement
+		for start.Name.Local == "" {
+			tok, err := dec.Token()
+			if errors.Is(err, io.EOF) {
+				return nil, errors.New("property list has no dict")
+			}
+			if err != nil {
+				return nil, err
+			}
+			if s, ok := tok.(xml.StartElement); ok {
+				start = s
+			}
+		}
+		if start.Name.Local != want {
+			return nil, fmt.Errorf("property list starts with %s", start.Name.Local)
+		}
+	}
+	return parseDict(dec, 1)
+}
+
+// parseDict reads the keys and values of a dict up to its end. depth counts the dict itself.
+func parseDict(dec *xml.Decoder, depth int) (plistDict, error) {
 	dict := plistDict{}
 	var key string
 	haveKey := false
 	for {
 		tok, err := dec.Token()
-		if errors.Is(err, io.EOF) {
-			return nil, errors.New("property list has no dict")
-		}
 		if err != nil {
 			return nil, err
 		}
-		start, ok := tok.(xml.StartElement)
-		if !ok {
-			if end, ok := tok.(xml.EndElement); ok && end.Name.Local == "dict" && depth == 2 {
-				return dict, nil
-			}
-			continue
-		}
-		switch {
-		case depth == 0 && start.Name.Local == "plist", depth == 1 && start.Name.Local == "dict":
-			depth++
-		case depth < 2:
-			return nil, fmt.Errorf("property list starts with %s", start.Name.Local)
-		case start.Name.Local == "key":
+		switch t := tok.(type) {
+		case xml.EndElement:
 			if haveKey {
 				return nil, errors.New("property list key without a value")
 			}
-			if err := dec.DecodeElement(&key, &start); err != nil {
-				return nil, err
-			}
-			haveKey = true
-		default:
-			if !haveKey {
+			return dict, nil
+		case xml.StartElement:
+			switch {
+			case t.Name.Local == "key":
+				if haveKey {
+					return nil, errors.New("property list key without a value")
+				}
+				if err := dec.DecodeElement(&key, &t); err != nil {
+					return nil, err
+				}
+				haveKey = true
+			case !haveKey:
 				return nil, errors.New("property list value without a key")
+			default:
+				value, err := plistValueOf(dec, t, depth)
+				if err != nil {
+					return nil, err
+				}
+				dict[key] = value
+				haveKey = false
 			}
-			value, err := plistValueOf(dec, start)
-			if err != nil {
-				return nil, err
-			}
-			dict[key] = value
-			haveKey = false
 		}
 	}
 }
 
-func plistValueOf(dec *xml.Decoder, start xml.StartElement) (plistValue, error) {
+// plistValueOf reads one value. depth counts the dicts and arrays that hold it.
+func plistValueOf(dec *xml.Decoder, start xml.StartElement, depth int) (plistValue, error) {
 	kind := start.Name.Local
-	switch kind {
-	case "true", "false":
-		return plistValue{kind: kind}, dec.Skip()
-	case "integer", "real", "string":
+	switch {
+	case kind == "integer", kind == "real", kind == "string":
 		var text string
 		if err := dec.DecodeElement(&text, &start); err != nil {
 			return plistValue{}, err
 		}
 		return plistValue{kind: kind, text: text}, nil
-	default:
-		return plistValue{kind: kind}, dec.Skip()
+	case kind == "dict" && depth < maxPlistDepth:
+		dict, err := parseDict(dec, depth+1)
+		return plistValue{kind: kind, dict: dict}, err
+	case kind == "array" && depth < maxPlistDepth:
+		value := plistValue{kind: kind}
+		for {
+			tok, err := dec.Token()
+			if err != nil {
+				return plistValue{}, err
+			}
+			switch t := tok.(type) {
+			case xml.EndElement:
+				return value, nil
+			case xml.StartElement:
+				item, err := plistValueOf(dec, t, depth+1)
+				if err != nil {
+					return plistValue{}, err
+				}
+				value.array = append(value.array, item)
+			}
+		}
 	}
+	return plistValue{kind: kind}, dec.Skip()
 }
 
 var errPlistType = errors.New("property list value of another type")
@@ -137,4 +177,16 @@ func (d plistDict) text(key string) (string, bool) {
 		return "", false
 	}
 	return v.text, true
+}
+
+// dict gives a dict value. It gives false when the dict does not hold the key as a dict.
+func (d plistDict) dict(key string) (plistDict, bool) {
+	v, ok := d[key]
+	return v.dict, ok && v.kind == "dict"
+}
+
+// array gives an array value. It gives false when the dict does not hold the key as an array.
+func (d plistDict) array(key string) ([]plistValue, bool) {
+	v, ok := d[key]
+	return v.array, ok && v.kind == "array"
 }
