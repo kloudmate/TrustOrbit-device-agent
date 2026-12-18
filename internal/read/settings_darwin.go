@@ -10,6 +10,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -82,8 +83,8 @@ func readValues(ctx context.Context, sys macSystem, in Input) report.Reads {
 		DiskEncryption:  diskEncryption(ctx, sys),
 		ScreenLock:      screenLock(ctx, sys, in),
 		AutoUpdates:     autoUpdates(ctx, sys),
-		Antivirus:       listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus}),
-		PasswordManager: listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: PasswordManagers}),
+		Antivirus:       eitherFound(xprotectOn(ctx, sys), listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus})),
+		PasswordManager: eitherFound(bundleFound(ctx, sys, passwordsApp, PasswordsAppID), listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: installedPasswordManagers()})),
 	}
 }
 
@@ -333,6 +334,109 @@ func autoUpdates(ctx context.Context, sys macSystem) *bool {
 		return boolOf(true)
 	}
 	return nil
+}
+
+// passwordsApp is where macOS 15 and later keep the Passwords app, with the other apps of macOS
+// on the sealed system volume: https://support.apple.com/guide/security/secd698747c9/web
+const passwordsApp = "/System/Applications/Passwords.app"
+
+// installedPasswordManagers are the password managers that a person installs. The Passwords app
+// counts only from the sealed system volume, so an app in /Applications that claims its ID does
+// not.
+func installedPasswordManagers() []Product {
+	var products []Product
+	for _, p := range PasswordManagers {
+		if !slices.Contains(p.BundleIDs, PasswordsAppID) {
+			products = append(products, p)
+		}
+	}
+	return products
+}
+
+// xprotectBundles hold the rules of XProtect. macOS 15 and later keep the copy that XProtect
+// prefers in /private/var/protected/xprotect, and fall back to the one in /Library/Apple, where
+// earlier versions keep their only copy. Apple names neither path; xprotect(8) on the Mac does,
+// and https://eclecticlight.co/2024/09/25/how-xprotect-has-changed-in-macos-sequoia/ shows both.
+var xprotectBundles = []string{
+	"/private/var/protected/xprotect/XProtect.bundle",
+	"/Library/Apple/System/Library/CoreServices/XProtect.bundle",
+}
+
+// xprotectOn tells whether XProtect is present and on. macOS offers no setting that turns
+// XProtect off. Only with System Integrity Protection off can its bundle and its programs be
+// changed, so its bundle with that protection on is on. With the protection off, XProtect may
+// still run or may be changed, which the agent cannot tell, so that is not a value. No bundle is
+// off.
+func xprotectOn(ctx context.Context, sys macSystem) *bool {
+	present := false
+	complete := true
+	for _, bundle := range xprotectBundles {
+		found := bundleFound(ctx, sys, bundle, XProtect.BundleIDs[0])
+		if found == nil {
+			complete = false
+			continue
+		}
+		if *found {
+			present = true
+			break
+		}
+	}
+	switch {
+	case present:
+		if on := integrityProtectionOn(ctx, sys); on != nil && *on {
+			return on
+		}
+		return nil
+	case complete:
+		return boolOf(false)
+	}
+	return nil
+}
+
+const integrityStatusPrefix = "System Integrity Protection status: "
+
+// integrityProtectionOn reads the status of csrutil, the tool that Apple names for System
+// Integrity Protection:
+// https://developer.apple.com/documentation/security/disabling-and-enabling-system-integrity-protection
+// A custom configuration, with only some protections off, is not a value.
+func integrityProtectionOn(ctx context.Context, sys macSystem) *bool {
+	out, err := sys.command(ctx, "/usr/bin/csrutil", "status")
+	if err != nil || out.exit != 0 {
+		return nil
+	}
+	line, _, _ := strings.Cut(string(out.stdout), "\n")
+	status, ok := strings.CutPrefix(strings.TrimSpace(line), integrityStatusPrefix)
+	if !ok {
+		return nil
+	}
+	switch status {
+	case "enabled.":
+		return boolOf(true)
+	case "disabled.":
+		return boolOf(false)
+	}
+	return nil
+}
+
+// bundleFound tells whether the bundle at path holds the bundle ID. A bundle that is not there is
+// false.
+func bundleFound(ctx context.Context, sys macSystem, path, id string) *bool {
+	found, err := listedBundle(ctx, sys, path, map[string]bool{id: true})
+	if err != nil {
+		return nil
+	}
+	return boolOf(found)
+}
+
+// eitherFound joins two reads of one value: one find is true, and false needs both to be false.
+func eitherFound(a, b *bool) *bool {
+	switch {
+	case a != nil && *a, b != nil && *b:
+		return boolOf(true)
+	case a == nil, b == nil:
+		return nil
+	}
+	return boolOf(false)
 }
 
 type appSearch struct {

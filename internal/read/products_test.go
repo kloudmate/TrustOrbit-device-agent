@@ -35,7 +35,7 @@ func TestMatchesDisplayName(t *testing.T) {
 // Each listed product is named, names its source and is found on at least one system, and no
 // bundle ID or display name belongs to two products.
 func TestProductLists(t *testing.T) {
-	for _, list := range [][]Product{PasswordManagers, Antivirus} {
+	for _, list := range [][]Product{PasswordManagers, append([]Product{XProtect}, Antivirus...)} {
 		seen := map[string]bool{}
 		for _, p := range list {
 			if p.Name == "" || len(p.BundleIDs)+len(p.DisplayNames) == 0 {
