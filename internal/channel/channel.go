@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/read"
+	"github.com/kloudmate/trustorbit-device-agent/internal/region"
 )
 
 const (
@@ -34,6 +35,8 @@ const (
 	// KindSessionLock hands the screen lock that the user part read in the person's session to the
 	// service. Only macOS sends it.
 	KindSessionLock = "sessionLock"
+	// KindSignOut asks the service to sign the device out. Only the person who signed it in can.
+	KindSignOut = "signOut"
 )
 
 // The refusals of the service. None of them says why a peer was rejected.
@@ -50,6 +53,8 @@ const (
 	StatePaused      = "paused"
 	StateOffline     = "offline"
 	StateClock       = "clock"
+	// StateSigningOut holds from the request to sign out until the region confirms it.
+	StateSigningOut = "signing_out"
 )
 
 // Refusal is an answer of the service with an error: the service answered, and refused.
@@ -98,6 +103,9 @@ type Status struct {
 	LastReportAt        string `json:"lastReportAt"`
 	UpdateAvailable     bool   `json:"updateAvailable"`
 	LatestVersion       string `json:"latestVersion"`
+	// FailingChecks are those of the last report answer: null when it named none, empty when all
+	// checks pass.
+	FailingChecks []region.FailingCheck `json:"failingChecks"`
 }
 
 // Answer is the one answer to a request. It never holds the device token or the private key.
@@ -107,6 +115,8 @@ type Answer struct {
 	Signature string  `json:"signature,omitempty"`
 	Stored    bool    `json:"stored,omitempty"`
 	Kept      bool    `json:"kept,omitempty"`
+	// SigningOut says that the service took the request to sign out. The region confirms it later.
+	SigningOut bool `json:"signingOut,omitempty"`
 }
 
 // Peer is what the system says about the process at the other end of a connection. The process
@@ -175,6 +185,9 @@ type Handler interface {
 	// KeepSessionLock keeps the screen lock of the session of the peer. It refuses a peer that is not
 	// the person who signed the device in.
 	KeepSessionLock(peer Peer, lock read.SessionLock) error
+	// SignOut starts the sign-out of the device. It refuses a peer that is not the person who signed
+	// the device in.
+	SignOut(peer Peer) error
 }
 
 type ServeInput struct {
@@ -276,6 +289,11 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 			return Answer{Error: ErrorBadRequest}
 		}
 		return Answer{Kept: true}
+	case KindSignOut:
+		if err := in.Handler.SignOut(peer); err != nil {
+			return Answer{Error: ErrorBadRequest}
+		}
+		return Answer{SigningOut: true}
 	}
 	return Answer{Error: ErrorBadRequest}
 }

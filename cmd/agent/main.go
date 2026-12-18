@@ -58,6 +58,7 @@ type agent struct {
 
 	mu     sync.Mutex
 	status *channel.Status
+	checks menu.Watch
 	page   *signin.Page
 	// starting holds the slot of the page while one starts, so two clicks start one page.
 	starting bool
@@ -88,8 +89,16 @@ func (a *agent) ready() {
 // follow opens what a click on the item asks for.
 func (a *agent) follow(id menu.ItemID, item *systray.MenuItem) {
 	for range item.ClickedCh {
-		if id == menu.SignIn {
+		switch id {
+		case menu.SignIn:
 			a.openSignIn(context.Background())
+			continue
+		case menu.SignOut:
+			a.signOut(context.Background())
+			continue
+		case menu.Quit:
+			// The menu goes until the next login. The service keeps reading and reporting.
+			systray.Quit()
 			continue
 		}
 		for _, it := range a.menuItems() {
@@ -111,11 +120,17 @@ func (a *agent) poll(ctx context.Context) {
 	} else {
 		a.status = &status
 	}
+	notices := a.checks.Notices(a.status)
 	offer := err == nil && status.State == channel.StateNeedsSignIn && !a.offered
 	if offer {
 		a.offered = true
 	}
 	a.mu.Unlock()
+	for _, check := range notices {
+		if err := notify(check); err != nil {
+			a.logger.Warn("notification not shown", "cause", "notify")
+		}
+	}
 	if offer {
 		a.openSignIn(ctx)
 	}
@@ -238,6 +253,23 @@ func (a *agent) watch(ctx context.Context, page *signin.Page) {
 	a.poll(ctx)
 }
 
+// signOut asks the service to sign the device out, once the person confirmed it. The service tells
+// the region and keeps the token until the region confirms.
+func (a *agent) signOut(ctx context.Context) {
+	if !confirmSignOut() {
+		return
+	}
+	if err := (service{}).SignOut(); err != nil {
+		a.logger.Warn("sign-out not asked", "cause", "channel")
+	} else {
+		// After a sign-out, the sign-in page opens only on a click.
+		a.mu.Lock()
+		a.offered = true
+		a.mu.Unlock()
+	}
+	a.poll(ctx)
+}
+
 // sendSessionLock hands the screen lock of this session to the service when it changed.
 func (a *agent) sendSessionLock(ctx context.Context) {
 	if !a.lock.due(time.Now()) {
@@ -314,6 +346,17 @@ func (s service) KeepSessionLock(lock read.SessionLock) error {
 	}
 	if !answer.Kept {
 		return errors.New("the service did not keep the session lock")
+	}
+	return nil
+}
+
+func (s service) SignOut() error {
+	answer, err := s.exchange(channel.Request{Kind: channel.KindSignOut})
+	if err != nil {
+		return err
+	}
+	if !answer.SigningOut {
+		return errors.New("the service did not take the sign-out")
 	}
 	return nil
 }

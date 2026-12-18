@@ -11,11 +11,11 @@ Each rule holds in every change. A test proves each one.
 - **Read only.** The agent reads settings. It never changes a setting, a file or a process on the device.
 - **The published list.** A report holds only the fields of `schema/report-v1.json`. That file has the same bytes as the server copy in the product repository. A new field needs a new schema version, the server change, and a line in `docs/published-list.md`, in the same change.
 - **Nothing private.** No file content, browsing history, keystrokes or screen content. No serial number, user name or host name in a report.
-- **No command channel.** The agent never runs a command, a script or a file that the server sends. The answer to a report carries only data: the report interval and the latest version.
+- **No command channel.** The agent never runs a command, a script or a file that the server sends. The answer to a report carries only data: the report interval, the latest version and the failing checks.
 - **No self-update.** A new version comes through the installer. The agent only shows "Update available".
 - **Nothing before sign-in.** The service sends nothing until a person signs the device in.
 - **The person at the console.** Only the person at the console signs in a device. On Windows that needs both the console account and the console session. A Remote Desktop session is refused. A move to another person needs that person's confirmation.
-- **No sign-out.** The agent offers none. A token ends by a move, a revoke from the server, or the end of the person.
+- **Sign-out through the region.** A token ends by a move, a revoke from the server, the end of the person, or a sign-out of the person who signed the device in. The service deletes the token only after the region has recorded the sign-out. The quit of the menu closes the menu only: the service keeps reading and reporting.
 - **The report interval** comes from the answer to a report, and the agent keeps it between 1 and 24 hours.
 - **A value it cannot read** is sent as null. The agent never guesses a value.
 

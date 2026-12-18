@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os/exec"
+	"strings"
 	"time"
 
 	"fyne.io/systray"
@@ -20,6 +21,32 @@ func openURL(address string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	return exec.CommandContext(ctx, "/usr/bin/open", u).Run()
+}
+
+// confirmSignOut asks the person to confirm the sign-out, in a dialog of fixed text. A cancel, a
+// closed dialog or a failure of the dialog is no confirmation.
+func confirmSignOut() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/osascript",
+		"-e", `display dialog "Sign out of TrustOrbit on this device? Your organization sees that you signed out, and this device stops reporting until you sign in again." `+
+			`with title "TrustOrbit" buttons {"Cancel", "Sign out"} default button "Cancel" cancel button "Cancel" with icon caution`,
+	).Output()
+	return err == nil && strings.TrimSpace(string(out)) == "button returned:Sign out"
+}
+
+// notify shows one notification that names a check. The name is text from the region, so it goes
+// to the script as an argument, never into its text, and after a fixed prefix, so osascript never
+// reads it as an option.
+func notify(check string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	return exec.CommandContext(ctx, "/usr/bin/osascript",
+		"-e", "on run argv",
+		"-e", `display notification (item 1 of argv) with title "TrustOrbit"`,
+		"-e", "end run",
+		"Check failing: "+check,
+	).Run()
 }
 
 // readSessionLock reads the screen lock of this session, which root cannot read.

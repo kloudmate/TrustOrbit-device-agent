@@ -42,6 +42,7 @@ const (
 	wakeEnrolled
 	// wakeSession follows a new session lock. It reports only what a tick would report.
 	wakeSession
+	wakeSignOut
 )
 
 type Input struct {
@@ -61,6 +62,7 @@ type Service struct {
 	Input
 	enrolled       chan struct{}
 	sessionChanged chan struct{}
+	signOutAsked   chan struct{}
 
 	mu         sync.Mutex
 	enrollment *store.Enrollment
@@ -80,10 +82,19 @@ func New(in Input) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{Input: in, enrolled: make(chan struct{}, 1), sessionChanged: make(chan struct{}, 1), enrollment: enrollment}
+	s := &Service{
+		Input:          in,
+		enrolled:       make(chan struct{}, 1),
+		sessionChanged: make(chan struct{}, 1),
+		signOutAsked:   make(chan struct{}, 1),
+		enrollment:     enrollment,
+	}
 	s.state = channel.StateNeedsSignIn
 	if enrollment != nil {
 		s.state = channel.StateReporting
+	}
+	if enrollment != nil && enrollment.SigningOut {
+		s.signOutAsked <- struct{}{}
 	}
 	return s, nil
 }
@@ -103,6 +114,9 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-s.sessionChanged:
 			timer.Stop()
 			cause = wakeSession
+		case <-s.signOutAsked:
+			timer.Stop()
+			cause = wakeSignOut
 		case <-timer.C:
 		}
 		s.cycle(ctx, cause)
@@ -127,7 +141,7 @@ func (s *Service) nextWake() (time.Time, wake) {
 
 // cycle reads the device and reports when a report is due: at once after an enrollment, at a retry,
 // when a value changed since the last accepted report, or when that report is at least the
-// interval old.
+// interval old. Once the person asked to sign out, it sends the sign-out instead of a report.
 func (s *Service) cycle(ctx context.Context, cause wake) {
 	s.mu.Lock()
 	enrollment := s.enrollment
@@ -137,6 +151,10 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 	}
 	s.mu.Unlock()
 	if enrollment == nil || (held && cause != wakeEnrolled) {
+		return
+	}
+	if enrollment.SigningOut {
+		s.signOut(ctx, *enrollment)
 		return
 	}
 	out, err := s.Read(ctx, read.Input{
@@ -210,6 +228,7 @@ func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built r
 		enrollment.LatestVersion = answer.LatestVersion
 		enrollment.LastReportAt = s.Now()
 		enrollment.LastReadsKey = key
+		enrollment.FailingChecks = answer.FailingChecks
 		s.accepted(enrollment)
 	case region.Unauthenticated(err):
 		s.dropToken(sent, "unauthenticated")
@@ -218,9 +237,40 @@ func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built r
 	case region.ClockRefused(err):
 		s.settle(sent, channel.StateClock, "clock")
 	case region.RetryAfter(err) > 0:
-		s.retry(retryInput{token: sent, wait: region.RetryAfter(err), hold: true, cause: "too_many_reports"})
+		s.retry(retryInput{token: sent, wait: region.RetryAfter(err), hold: true, event: "report failed", cause: "too_many_reports"})
 	default:
-		s.retry(retryInput{token: sent, backoff: true, cause: statusCause(err)})
+		s.retry(retryInput{token: sent, backoff: true, event: "report failed", cause: statusCause(err)})
+	}
+}
+
+// signOut ends the device token at the region, and forgets it only once the region confirmed the
+// sign-out, so a device never drops out unseen. A token that the region already ended by a move, a
+// revoke or the end of its person, or whose device or organization is gone, has no sign-out to
+// record.
+func (s *Service) signOut(ctx context.Context, enrollment store.Enrollment) {
+	sent := enrollment.DeviceToken
+	target, ok := region.OfToken(sent, s.Regions)
+	if !ok {
+		s.dropToken(sent, "token_region")
+		return
+	}
+	err := s.Client.SignOut(ctx, region.SignOutInput{
+		Region:         target,
+		DeviceToken:    sent,
+		OrganizationID: enrollment.OrganizationID,
+		DeviceID:       enrollment.DeviceID,
+	})
+	switch {
+	case err == nil:
+		s.dropToken(sent, "signed_out")
+	case region.Unauthenticated(err):
+		s.dropToken(sent, "unauthenticated")
+	case region.Gone(err):
+		s.dropToken(sent, "not_found")
+	case region.RetryAfter(err) > 0:
+		s.retry(retryInput{token: sent, wait: region.RetryAfter(err), hold: true, event: "sign-out failed", cause: "too_many_requests"})
+	default:
+		s.retry(retryInput{token: sent, backoff: true, event: "sign-out failed", cause: statusCause(err)})
 	}
 }
 
@@ -250,8 +300,10 @@ func (s *Service) accepted(e store.Enrollment) {
 	if !s.current(e.DeviceToken) {
 		return
 	}
-	// The session lock can arrive over the channel while the report is on its way.
+	// The session lock and the request to sign out can arrive over the channel while the report is
+	// on its way.
 	e.SessionLock = s.enrollment.SessionLock
+	e.SigningOut = s.enrollment.SigningOut
 	if err := s.Store.SaveEnrollment(e); err != nil {
 		s.Logger.Error("report progress not stored", "cause", "store")
 	}
@@ -296,7 +348,9 @@ type retryInput struct {
 	wait    time.Duration
 	backoff bool
 	// hold keeps the ticks back too, until the wait has passed.
-	hold  bool
+	hold bool
+	// event names the failed call in the log.
+	event string
 	cause string
 }
 
@@ -316,7 +370,7 @@ func (s *Service) retry(in retryInput) {
 	if in.hold {
 		s.holdUntil = s.retryAt
 	}
-	s.Logger.Warn("report failed", "cause", in.cause, "retry_in_seconds", int(wait.Seconds()))
+	s.Logger.Warn(in.event, "cause", in.cause, "retry_in_seconds", int(wait.Seconds()))
 }
 
 func clampInterval(hours int) int {
@@ -339,7 +393,11 @@ func (s *Service) Status() channel.Status {
 		status.OrganizationName = e.OrganizationName
 		status.LatestVersion = e.LatestVersion
 		status.UpdateAvailable = report.Newer(e.LatestVersion, report.AgentVersion)
+		status.FailingChecks = e.FailingChecks
 		lastReportAt = e.LastReportAt
+		if e.SigningOut {
+			status.State = channel.StateSigningOut
+		}
 	}
 	if !lastReportAt.IsZero() {
 		status.LastReportAt = lastReportAt.UTC().Format(time.RFC3339)
@@ -427,6 +485,36 @@ func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) erro
 	s.enrollment = &kept
 	select {
 	case s.sessionChanged <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// SignOut keeps the request of the person who signed the device in to sign it out, and wakes the
+// service to send it at once. The token stays until the region confirms the sign-out.
+func (s *Service) SignOut(peer channel.Peer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.enrollment == nil:
+		return errors.New("no person signed the device in")
+	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
+		s.Logger.Warn("sign-out refused", "cause", "peer_account")
+		return errors.New("the peer is not the person who signed the device in")
+	case s.enrollment.SigningOut:
+		return nil
+	}
+	kept := *s.enrollment
+	kept.SigningOut = true
+	if err := s.Store.SaveEnrollment(kept); err != nil {
+		s.Logger.Error("sign-out not stored", "cause", "store")
+		return err
+	}
+	s.enrollment = &kept
+	s.clearRetry()
+	s.Logger.Info("sign-out asked")
+	select {
+	case s.signOutAsked <- struct{}{}:
 	default:
 	}
 	return nil
