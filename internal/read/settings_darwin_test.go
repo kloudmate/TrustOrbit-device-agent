@@ -686,9 +686,16 @@ func TestXProtectOn(t *testing.T) {
 			delete(m.files, xprotectLegacy)
 			m.unreadable["/"+xprotectPrimary] = true
 		}, nil},
-		{"the protection off is off", func(m *recordedMac) {
+		{"the protection off is null", func(m *recordedMac) {
 			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
-		}, boolOf(false)},
+		}, nil},
+		{"csrutil with no output is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{}
+		}, nil},
+		{"another ID in the preferred copy and an unreadable other copy is null", func(m *recordedMac) {
+			m.files[xprotectPrimary] = app("com.apple.XProtectFramework.XProtect")
+			m.unreadable["/"+xprotectLegacy] = true
+		}, nil},
 		{"a custom configuration is null", func(m *recordedMac) {
 			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: unknown (Custom Configuration).\n\nConfiguration:\n\tApple Internal: disabled\n")}}
 		}, nil},
@@ -728,8 +735,8 @@ func TestReadsOfAMacWithOnlyBuiltInTools(t *testing.T) {
 	}
 }
 
-// The Passwords app of macOS is binary in its Info.plist, so the read converts it.
-func TestBinaryPasswordsAppIsFound(t *testing.T) {
+// A binary Info.plist of a built-in tool is converted.
+func TestBinaryBuiltInToolsAreFound(t *testing.T) {
 	m := newRecordedMac()
 	withoutListedApps(m)
 	m.files[passwordsPlist] = &fstest.MapFile{Data: []byte("bplist00 com.apple.Passwords")}
@@ -739,13 +746,20 @@ func TestBinaryPasswordsAppIsFound(t *testing.T) {
 	if got := readValues(context.Background(), converted, Input{Person: "501"}).PasswordManager; !reflect.DeepEqual(got, boolOf(true)) {
 		t.Errorf("password manager %v, want true", got)
 	}
+	withBuiltInTools(m)
+	delete(m.files, xprotectPrimary)
+	m.files[xprotectLegacy] = &fstest.MapFile{Data: []byte("bplist00 com.apple.XProtect")}
+	converted.xml["bplist00 com.apple.XProtect"] = app("com.apple.XProtect").Data
+	if got := xprotectOn(context.Background(), converted); !reflect.DeepEqual(got, boolOf(true)) {
+		t.Errorf("XProtect %v, want true", got)
+	}
 }
 
 func TestBuiltInToolsJoinTheListedApps(t *testing.T) {
 	cases := []struct {
-		name                     string
-		change                   func(m *recordedMac)
-		antivirus, passwordStore *bool
+		name                       string
+		change                     func(m *recordedMac)
+		antivirus, passwordManager *bool
 	}{
 		{"macOS 13 and 14: XProtect without the Passwords app", func(m *recordedMac) {
 			withoutListedApps(m)
@@ -755,10 +769,20 @@ func TestBuiltInToolsJoinTheListedApps(t *testing.T) {
 		{"a listed app with XProtect off", func(m *recordedMac) {
 			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
 		}, boolOf(true), boolOf(true)},
-		{"XProtect off and no listed app is false", func(m *recordedMac) {
+		{"no XProtect and no listed app is false", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+		}, boolOf(false), boolOf(true)},
+		{"XProtect with the protection off and no listed app is null", func(m *recordedMac) {
 			withoutListedApps(m)
 			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
-		}, boolOf(false), boolOf(true)},
+		}, nil, boolOf(true)},
+		{"an app in /Applications that claims the ID of the Passwords app is not it", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, passwordsPlist)
+			m.files["Applications/Passwords.app/Contents/Info.plist"] = app("com.apple.Passwords")
+		}, boolOf(true), boolOf(false)},
 		{"XProtect unread and no listed app is null", func(m *recordedMac) {
 			withoutListedApps(m)
 			delete(m.commands, csrutilStatus)
@@ -784,8 +808,8 @@ func TestBuiltInToolsJoinTheListedApps(t *testing.T) {
 		withBuiltInTools(m)
 		c.change(m)
 		got := readValues(context.Background(), m, Input{Person: "501"})
-		if !reflect.DeepEqual(got.Antivirus, c.antivirus) || !reflect.DeepEqual(got.PasswordManager, c.passwordStore) {
-			t.Errorf("%s: antivirus %v, password manager %v, want %v and %v", c.name, got.Antivirus, got.PasswordManager, c.antivirus, c.passwordStore)
+		if !reflect.DeepEqual(got.Antivirus, c.antivirus) || !reflect.DeepEqual(got.PasswordManager, c.passwordManager) {
+			t.Errorf("%s: antivirus %v, password manager %v, want %v and %v", c.name, got.Antivirus, got.PasswordManager, c.antivirus, c.passwordManager)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"math"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -83,7 +84,7 @@ func readValues(ctx context.Context, sys macSystem, in Input) report.Reads {
 		ScreenLock:      screenLock(ctx, sys, in),
 		AutoUpdates:     autoUpdates(ctx, sys),
 		Antivirus:       eitherFound(xprotectOn(ctx, sys), listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus})),
-		PasswordManager: eitherFound(bundleFound(ctx, sys, passwordsApp, PasswordsAppID), listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: PasswordManagers})),
+		PasswordManager: eitherFound(bundleFound(ctx, sys, passwordsApp, PasswordsAppID), listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: installedPasswordManagers()})),
 	}
 }
 
@@ -339,6 +340,19 @@ func autoUpdates(ctx context.Context, sys macSystem) *bool {
 // on the sealed system volume: https://support.apple.com/guide/security/secd698747c9/web
 const passwordsApp = "/System/Applications/Passwords.app"
 
+// installedPasswordManagers are the password managers that a person installs. The Passwords app
+// counts only from the sealed system volume, so an app in /Applications that claims its ID does
+// not.
+func installedPasswordManagers() []Product {
+	var products []Product
+	for _, p := range PasswordManagers {
+		if !slices.Contains(p.BundleIDs, PasswordsAppID) {
+			products = append(products, p)
+		}
+	}
+	return products
+}
+
 // xprotectBundles hold the rules of XProtect. macOS 15 and later keep the copy that XProtect
 // prefers in /private/var/protected/xprotect, and fall back to the one in /Library/Apple, where
 // earlier versions keep their only copy. Apple names neither path; xprotect(8) on the Mac does,
@@ -350,7 +364,9 @@ var xprotectBundles = []string{
 
 // xprotectOn tells whether XProtect is present and on. macOS offers no setting that turns
 // XProtect off. Only with System Integrity Protection off can its bundle and its programs be
-// changed, so its bundle with that protection on is on, and with it off is not.
+// changed, so its bundle with that protection on is on. With the protection off, XProtect may
+// still run or may be changed, which the agent cannot tell, so that is not a value. No bundle is
+// off.
 func xprotectOn(ctx context.Context, sys macSystem) *bool {
 	present := false
 	complete := true
@@ -367,7 +383,10 @@ func xprotectOn(ctx context.Context, sys macSystem) *bool {
 	}
 	switch {
 	case present:
-		return integrityProtectionOn(ctx, sys)
+		if on := integrityProtectionOn(ctx, sys); on != nil && *on {
+			return on
+		}
+		return nil
 	case complete:
 		return boolOf(false)
 	}
