@@ -634,3 +634,158 @@ func (p *personReadingMac) readPersonFile(file personFile, limit int64) ([]byte,
 	*p.read = append(*p.read, file.path())
 	return p.recordedMac.readPersonFile(file, limit)
 }
+
+const (
+	xprotectPrimary = "private/var/protected/xprotect/XProtect.bundle/Contents/Info.plist"
+	xprotectLegacy  = "Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist"
+	passwordsPlist  = "System/Applications/Passwords.app/Contents/Info.plist"
+	csrutilStatus   = "/usr/bin/csrutil status"
+)
+
+// withBuiltInTools gives the recorded Mac the tools of macOS 15: both copies of XProtect, System
+// Integrity Protection on, and the Passwords app.
+func withBuiltInTools(m *recordedMac) {
+	m.files[xprotectPrimary] = plist(`<key>CFBundleIdentifier</key><string>com.apple.XProtect</string><key>CFBundleShortVersionString</key><string>5276</string>`)
+	m.files[xprotectLegacy] = plist(`<key>CFBundleIdentifier</key><string>com.apple.XProtect</string><key>CFBundleShortVersionString</key><string>5272</string>`)
+	m.files[passwordsPlist] = app("com.apple.Passwords")
+	m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: enabled.\n")}}
+}
+
+// withoutListedApps keeps the folders that the search reads, with no listed app in them.
+func withoutListedApps(m *recordedMac) {
+	delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
+	delete(m.files, "Library/Application Support/Microsoft/Defender.app/Contents/Info.plist")
+	m.files["Library/Application Support/Microsoft/Office.app/Contents/Info.plist"] = app("com.microsoft.Office")
+}
+
+func TestXProtectOn(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(m *recordedMac)
+		want   *bool
+	}{
+		{"both copies with the protection on", func(*recordedMac) {}, boolOf(true)},
+		{"only the copy of macOS 13 and 14", func(m *recordedMac) {
+			delete(m.files, xprotectPrimary)
+		}, boolOf(true)},
+		{"only the copy that macOS 15 prefers", func(m *recordedMac) {
+			delete(m.files, xprotectLegacy)
+		}, boolOf(true)},
+		{"an unreadable preferred copy falls back to the other", func(m *recordedMac) {
+			m.unreadable["/"+xprotectPrimary] = true
+		}, boolOf(true)},
+		{"no bundle is off", func(m *recordedMac) {
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+		}, boolOf(false)},
+		{"a bundle with another ID is not XProtect", func(m *recordedMac) {
+			delete(m.files, xprotectPrimary)
+			m.files[xprotectLegacy] = app("com.apple.XProtectFramework.XProtect")
+		}, boolOf(false)},
+		{"no bundle found and one unreadable is null", func(m *recordedMac) {
+			delete(m.files, xprotectLegacy)
+			m.unreadable["/"+xprotectPrimary] = true
+		}, nil},
+		{"the protection off is off", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
+		}, boolOf(false)},
+		{"a custom configuration is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: unknown (Custom Configuration).\n\nConfiguration:\n\tApple Internal: disabled\n")}}
+		}, nil},
+		{"another first line is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("\nSystem Integrity Protection status: enabled.\n")}}
+		}, nil},
+		{"csrutil that exits 1 is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: enabled.\n"), exit: 1}}
+		}, nil},
+		{"csrutil that does not run is null", func(m *recordedMac) {
+			delete(m.commands, csrutilStatus)
+		}, nil},
+		{"no bundle needs no csrutil", func(m *recordedMac) {
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+			delete(m.commands, csrutilStatus)
+		}, boolOf(false)},
+	}
+	for _, c := range cases {
+		m := newRecordedMac()
+		withBuiltInTools(m)
+		c.change(m)
+		if got := xprotectOn(context.Background(), m); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A Mac with only the tools of macOS 15 and later reads antivirus and a password manager.
+func TestReadsOfAMacWithOnlyBuiltInTools(t *testing.T) {
+	m := newRecordedMac()
+	withBuiltInTools(m)
+	withoutListedApps(m)
+	got := readValues(context.Background(), m, Input{Person: "501"})
+	if !reflect.DeepEqual(got.Antivirus, boolOf(true)) || !reflect.DeepEqual(got.PasswordManager, boolOf(true)) {
+		t.Errorf("antivirus %v, password manager %v, want both true", got.Antivirus, got.PasswordManager)
+	}
+}
+
+// The Passwords app of macOS is binary in its Info.plist, so the read converts it.
+func TestBinaryPasswordsAppIsFound(t *testing.T) {
+	m := newRecordedMac()
+	withoutListedApps(m)
+	m.files[passwordsPlist] = &fstest.MapFile{Data: []byte("bplist00 com.apple.Passwords")}
+	converted := &convertingMac{recordedMac: m, xml: map[string][]byte{
+		"bplist00 com.apple.Passwords": app("com.apple.Passwords").Data,
+	}}
+	if got := readValues(context.Background(), converted, Input{Person: "501"}).PasswordManager; !reflect.DeepEqual(got, boolOf(true)) {
+		t.Errorf("password manager %v, want true", got)
+	}
+}
+
+func TestBuiltInToolsJoinTheListedApps(t *testing.T) {
+	cases := []struct {
+		name                     string
+		change                   func(m *recordedMac)
+		antivirus, passwordStore *bool
+	}{
+		{"macOS 13 and 14: XProtect without the Passwords app", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, xprotectPrimary)
+			delete(m.files, passwordsPlist)
+		}, boolOf(true), boolOf(false)},
+		{"a listed app with XProtect off", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
+		}, boolOf(true), boolOf(true)},
+		{"XProtect off and no listed app is false", func(m *recordedMac) {
+			withoutListedApps(m)
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
+		}, boolOf(false), boolOf(true)},
+		{"XProtect unread and no listed app is null", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.commands, csrutilStatus)
+		}, nil, boolOf(true)},
+		{"XProtect on wins over an unreadable search", func(m *recordedMac) {
+			m.unreadable["/Applications"] = true
+			m.unreadable["/Library/Application Support"] = true
+		}, boolOf(true), boolOf(true)},
+		{"an unreadable Passwords app and no listed app is null", func(m *recordedMac) {
+			withoutListedApps(m)
+			m.unreadable["/"+passwordsPlist] = true
+		}, boolOf(true), nil},
+		{"an unreadable Passwords app does not hide a listed app", func(m *recordedMac) {
+			m.unreadable["/"+passwordsPlist] = true
+		}, boolOf(true), boolOf(true)},
+		{"no Passwords app and an unreadable search is null", func(m *recordedMac) {
+			delete(m.files, passwordsPlist)
+			m.unreadable["/Applications"] = true
+		}, boolOf(true), nil},
+	}
+	for _, c := range cases {
+		m := newRecordedMac()
+		withBuiltInTools(m)
+		c.change(m)
+		got := readValues(context.Background(), m, Input{Person: "501"})
+		if !reflect.DeepEqual(got.Antivirus, c.antivirus) || !reflect.DeepEqual(got.PasswordManager, c.passwordStore) {
+			t.Errorf("%s: antivirus %v, password manager %v, want %v and %v", c.name, got.Antivirus, got.PasswordManager, c.antivirus, c.passwordStore)
+		}
+	}
+}

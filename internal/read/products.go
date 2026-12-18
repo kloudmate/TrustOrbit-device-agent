@@ -16,9 +16,11 @@ type Product struct {
 }
 
 // PasswordManagers are the listed password managers. The agent reads only whether one is
-// installed, never anything from it. The Passwords app of macOS is on each Mac, so it is not
-// listed: it would prove nothing. Dashlane is not listed: it runs only in the browser.
+// installed, never anything from it. The Passwords app comes with macOS 15 and later, in
+// /System/Applications. Apple lists its ID for iPhone and iPad, and the Mac app has the same one.
+// Dashlane is not listed: it runs only in the browser.
 var PasswordManagers = []Product{
+	{Name: "Passwords", BundleIDs: []string{PasswordsAppID}, Source: "https://support.apple.com/guide/deployment/bundle-ids-for-native-iphone-and-ipad-apps-depece748c41/web"},
 	{Name: "1Password", BundleIDs: []string{"com.1password.1password", "com.agilebits.onepassword7"}, DisplayNames: []string{"1Password"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/1password"},
 	{Name: "Bitwarden", BundleIDs: []string{"com.bitwarden.desktop"}, DisplayNames: []string{"Bitwarden"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/bitwarden"},
 	{Name: "Enpass", BundleIDs: []string{"in.sinew.Enpass-Desktop.App"}, DisplayNames: []string{"Enpass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/enpass"},
@@ -33,8 +35,11 @@ var PasswordManagers = []Product{
 	{Name: "Strongbox", BundleIDs: []string{"com.markmcguill.strongbox.mac.pro"}, Source: "https://doesitarm.com/app/strongbox"},
 }
 
-// Antivirus are the listed antivirus products of macOS. Windows reads the Security Center
-// instead. XProtect is on each Mac, so it is not listed.
+// PasswordsAppID is the bundle ID of the Passwords app of macOS.
+const PasswordsAppID = "com.apple.Passwords"
+
+// Antivirus are the listed antivirus apps of macOS. Windows reads the Security Center instead.
+// XProtect is not among them: it is no app, and it counts only from its own bundle.
 var Antivirus = []Product{
 	{Name: "Microsoft Defender", BundleIDs: []string{"com.microsoft.wdav"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/microsoft-defender"},
 	{Name: "CrowdStrike Falcon", BundleIDs: []string{"com.crowdstrike.falcon.App"}, Source: "https://www.ninjaone.com/docs/apple-macos-custom-payloads/macos-mdm-crowdstrike-falcon-configuration/"},
@@ -44,6 +49,11 @@ var Antivirus = []Product{
 	{Name: "Jamf Protect", BundleIDs: []string{"com.jamf.protect.daemon"}, Source: "https://doesitarm.com/app/jamf-protect"},
 	{Name: "Trend Micro", BundleIDs: []string{"com.trendmicro.tmsm.MainUI"}, Source: "https://success.trendmicro.com/en-us/solution/ka-0011072"},
 }
+
+// XProtect is the antivirus built into macOS. Apple describes it at
+// https://support.apple.com/guide/platform-support/sup95904c270/web but publishes no ID of its
+// bundle, so the source is a reading of the bundle on a Mac.
+var XProtect = Product{Name: "XProtect", BundleIDs: []string{"com.apple.XProtect"}, Source: "https://github.com/CISOfy/lynis/issues/1816"}
 
 // MatchesDisplayName tells whether a Windows display name is one of the product, in any case:
 // equal to a listed name, or the name, a space and a digit, as a version follows it. So
