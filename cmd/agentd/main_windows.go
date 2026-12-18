@@ -8,8 +8,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows/svc"
-
-	"github.com/kloudmate/trustorbit-device-agent/internal/store"
 )
 
 // serviceName is the name under which the installer registers the service.
@@ -42,11 +40,12 @@ func runService(serve func(context.Context) error) error {
 }
 
 // installStep gives the step that the arguments name. The service control manager starts the
-// service with none. The installer runs "prepare" as LocalSystem before it starts the service, so a
-// store folder that breaks the rule of the store fails the install.
+// service with none. The installer runs "prepare" as LocalSystem after it installs the service and before it
+// starts it, so a store folder that breaks the rule of the store, or a refused recovery setting,
+// fails the install.
 func installStep(args []string) (func() error, bool) {
 	if len(args) == 1 && args[0] == "prepare" {
-		return store.Prepare, true
+		return prepareInstall, true
 	}
 	return nil, false
 }
