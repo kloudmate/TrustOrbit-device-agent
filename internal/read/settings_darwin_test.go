@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -82,6 +83,7 @@ func newRecordedMac() *recordedMac {
 			"Applications/Bitwarden.app/Contents/Info.plist":                         app("com.bitwarden.desktop"),
 			"Applications/Utilities/Terminal.app/Contents/Info.plist":                app("com.apple.Terminal"),
 			"Library/Application Support/Microsoft/Defender.app/Contents/Info.plist": app("com.microsoft.wdav"),
+			fsPath(systemExtensions):                                                 systemExtensionsDB(exampleVPN),
 		},
 		unreadable: map[string]bool{},
 		commands: map[string]recordedCommand{
@@ -216,6 +218,7 @@ func TestPlist(t *testing.T) {
 	if !xmlPlist([]byte("\xef\xbb\xbf\n<?xml version=\"1.0\"?>")) || xmlPlist([]byte("bplist00")) {
 		t.Error("the kind of a property list is wrong")
 	}
+
 }
 
 func TestNestedPlist(t *testing.T) {
@@ -307,6 +310,142 @@ func (c *convertingMac) convertPlist(_ context.Context, data []byte) ([]byte, er
 		return nil, errors.New("plutil exited 1")
 	}
 	return converted, nil
+}
+
+// systemExtension is one entry of db.plist, with the keys that a Mac run showed.
+type systemExtension struct {
+	category, state, team, bundlePath, originPath string
+}
+
+var (
+	exampleVPN = systemExtension{
+		category:   "com.apple.system_extension.network_extension",
+		state:      activatedEnabled,
+		team:       "N4V7PQ2RX8",
+		bundlePath: "/Applications/Example VPN.app",
+		originPath: "/Applications/Example VPN.app/Contents/Library/SystemExtensions/com.example.vpn.tunnel.systemextension",
+	}
+	exampleSecurity = systemExtension{
+		category:   endpointSecurityCategory,
+		state:      activatedEnabled,
+		team:       "K3S8LM5TQ2",
+		bundlePath: "/Applications/Example Security.app",
+		originPath: "/Applications/Example Security.app/Contents/Library/SystemExtensions/com.example.security.agent.systemextension",
+	}
+)
+
+const exampleSecurityApp = "Applications/Example Security.app/Contents/Info.plist"
+
+func systemExtensionsDB(extensions ...systemExtension) *fstest.MapFile {
+	var entries strings.Builder
+	for _, e := range extensions {
+		container := ""
+		if e.bundlePath != "" {
+			container = `<key>container</key><dict><key>bundlePath</key><string>` + e.bundlePath + `</string><key>cdhash</key><data>ur7a3g==</data><key>teamID</key><string>` + e.team + `</string></dict>`
+		}
+		fmt.Fprintf(&entries, `<dict><key>additionalLaunchDaemonPaths</key><array/><key>categories</key><array><string>%s</string></array>%s`+
+			`<key>identifier</key><string>com.example.extension</string><key>originPath</key><string>%s</string>`+
+			`<key>references</key><array><dict><key>appIdentifier</key><string>com.example.app</string><key>teamID</key><string>%s</string></dict></array>`+
+			`<key>state</key><string>%s</string><key>teamID</key><string>%s</string></dict>`,
+			e.category, container, e.originPath, e.team, e.state, e.team)
+	}
+	return plist(`<key>bootUUID</key><string>5B0E1C2A-9D3F-4E6A-8B7C-1D2E3F4A5B6C</string><key>extensionPolicies</key><array><dict><key>allowedTeamIDs</key><array/></dict></array>` +
+		`<key>extensions</key><array>` + entries.String() + `</array><key>version</key><integer>1</integer>`)
+}
+
+func TestEndpointSecurityActive(t *testing.T) {
+	withHost := func(e systemExtension) func(m *recordedMac) {
+		return func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB(exampleVPN, e)
+			m.files[exampleSecurityApp] = app("com.example.security")
+		}
+	}
+	changed := func(change func(e *systemExtension)) systemExtension {
+		e := exampleSecurity
+		change(&e)
+		return e
+	}
+	cases := []struct {
+		name   string
+		change func(m *recordedMac)
+		want   *bool
+	}{
+		{"an active extension of a third party", withHost(exampleSecurity), boolOf(true)},
+		{"the extension at originPath without a container", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB(changed(func(e *systemExtension) { e.bundlePath = "" }))
+			m.files[fsPath(exampleSecurity.originPath)+"/Contents/Info.plist"] = app("com.example.security.agent")
+		}, boolOf(true)},
+		{"no extension at originPath without a container is not counted", withHost(changed(func(e *systemExtension) { e.bundlePath = "" })), boolOf(false)},
+		{"an extension waiting for the user is not counted", withHost(changed(func(e *systemExtension) { e.state = "activated_waiting_for_user" })), boolOf(false)},
+		{"an extension waiting to uninstall is not counted", withHost(changed(func(e *systemExtension) { e.state = "terminated_waiting_to_uninstall_on_reboot" })), boolOf(false)},
+		{"an extension whose host app is gone is not counted", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB(exampleVPN, exampleSecurity)
+		}, boolOf(false)},
+		{"a network extension only is not counted", func(m *recordedMac) {
+			m.files["Applications/Example VPN.app/Contents/Info.plist"] = app("com.example.vpn")
+		}, boolOf(false)},
+		{"an extension of Apple, with no team ID, is not counted", withHost(changed(func(e *systemExtension) { e.team = "" })), boolOf(false)},
+		{"a host that is no absolute path is not counted", withHost(changed(func(e *systemExtension) {
+			e.bundlePath = "Applications/Example Security.app"
+			e.originPath = ""
+		})), boolOf(false)},
+		{"no extension at all", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB()
+		}, boolOf(false)},
+		{"an unreadable host app with no find is null", func(m *recordedMac) {
+			withHost(exampleSecurity)(m)
+			m.unreadable["/"+exampleSecurityApp] = true
+		}, nil},
+		{"an unreadable db.plist is null", func(m *recordedMac) {
+			withHost(exampleSecurity)(m)
+			m.unreadable[systemExtensions] = true
+		}, nil},
+		{"no db.plist is null", func(m *recordedMac) {
+			delete(m.files, fsPath(systemExtensions))
+		}, nil},
+		{"a malformed db.plist is null", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = &fstest.MapFile{Data: []byte(`<?xml version="1.0"?><plist><dict><key>extensions</key><array><dict>`)}
+		}, nil},
+		{"a db.plist without extensions is null", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = plist(`<key>version</key><integer>1</integer>`)
+		}, nil},
+		{"a binary db.plist that plutil cannot convert is null", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = &fstest.MapFile{Data: []byte("bplist00\x01")}
+		}, nil},
+	}
+	for _, c := range cases {
+		m := newRecordedMac()
+		c.change(m)
+		if got := endpointSecurityActive(context.Background(), m); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The recorded db.plist, as XML and as binary, holds an active Endpoint Security extension beside a
+// network extension.
+func TestRecordedSystemExtensions(t *testing.T) {
+	recordedXML, err := os.ReadFile("testdata/db.plist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordedBinary, err := os.ReadFile("testdata/db.bplist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{recordedXML, recordedBinary} {
+		m := newRecordedMac()
+		m.files[fsPath(systemExtensions)] = &fstest.MapFile{Data: data}
+		m.files[exampleSecurityApp] = app("com.example.security")
+		converted := &convertingMac{recordedMac: m, xml: map[string][]byte{string(recordedBinary): recordedXML}}
+		if got := endpointSecurityActive(context.Background(), converted); !reflect.DeepEqual(got, boolOf(true)) {
+			t.Errorf("%.8s: %v, want true", data, got)
+		}
+		delete(m.files, exampleSecurityApp)
+		if got := endpointSecurityActive(context.Background(), converted); !reflect.DeepEqual(got, boolOf(false)) {
+			t.Errorf("%.8s without the host app: %v, want false", data, got)
+		}
+	}
 }
 
 func TestDiskEncryption(t *testing.T) {
@@ -830,6 +969,23 @@ func TestBuiltInToolsJoinTheListedApps(t *testing.T) {
 			delete(m.files, xprotectPrimary)
 			delete(m.files, xprotectLegacy)
 		}, boolOf(false), boolOf(true)},
+		{"an Endpoint Security extension with no XProtect and no listed app", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB(exampleVPN, exampleSecurity)
+			m.files[exampleSecurityApp] = app("com.example.security")
+		}, boolOf(true), boolOf(true)},
+		{"an unreadable db.plist with no XProtect and no listed app is null", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+			m.unreadable[systemExtensions] = true
+		}, nil, boolOf(true)},
+		{"XProtect on wins over an unreadable db.plist", func(m *recordedMac) {
+			withoutListedApps(m)
+			m.unreadable[systemExtensions] = true
+		}, boolOf(true), boolOf(true)},
 		{"XProtect with the protection off and no listed app is null", func(m *recordedMac) {
 			withoutListedApps(m)
 			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}

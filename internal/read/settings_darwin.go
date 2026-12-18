@@ -80,11 +80,18 @@ var (
 
 func readValues(ctx context.Context, sys macSystem, in Input) report.Reads {
 	return report.Reads{
-		DiskEncryption:  diskEncryption(ctx, sys),
-		ScreenLock:      screenLock(ctx, sys, in),
-		AutoUpdates:     autoUpdates(ctx, sys),
-		Antivirus:       eitherFound(xprotectOn(ctx, sys), listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus})),
-		PasswordManager: eitherFound(bundleFound(ctx, sys, passwordsApp, PasswordsAppID), listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: installedPasswordManagers()})),
+		DiskEncryption: diskEncryption(ctx, sys),
+		ScreenLock:     screenLock(ctx, sys, in),
+		AutoUpdates:    autoUpdates(ctx, sys),
+		Antivirus: eitherFound(
+			xprotectOn(ctx, sys),
+			endpointSecurityActive(ctx, sys),
+			listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus}),
+		),
+		PasswordManager: eitherFound(
+			bundleFound(ctx, sys, passwordsApp, PasswordsAppID),
+			listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: installedPasswordManagers()}),
+		),
 	}
 }
 
@@ -418,6 +425,68 @@ func integrityProtectionOn(ctx context.Context, sys macSystem) *bool {
 	return nil
 }
 
+// systemExtensions is the database of system extensions that macOS keeps, root-owned and readable
+// without Full Disk Access. Apple documents the extensions, not this file:
+// https://developer.apple.com/documentation/systemextensions
+const systemExtensions = "/Library/SystemExtensions/db.plist"
+
+const (
+	// endpointSecurityCategory is the category of an Endpoint Security extension, which Apple
+	// entitles only for security products:
+	// https://developer.apple.com/documentation/endpointsecurity
+	endpointSecurityCategory = "com.apple.system_extension.endpoint_security"
+	// activatedEnabled is the state of an extension that is approved and running.
+	activatedEnabled = "activated_enabled"
+)
+
+// endpointSecurityActive tells whether an Endpoint Security extension of a third party is active:
+// an extension of db.plist with the Endpoint Security category, the state activated_enabled, a
+// team ID, and a host that is still there. The system software of Apple has no team ID:
+// https://support.apple.com/guide/security/sec7c917bf14/web The state alone is no proof, as
+// an extension can keep it after its app is deleted. Any security product counts, as the rule does
+// not tell an antivirus from another one. A db.plist that cannot be read or parsed is not a value.
+func endpointSecurityActive(ctx context.Context, sys macSystem) *bool {
+	db, err := readPlist(ctx, sys, systemExtensions)
+	if err != nil {
+		return nil
+	}
+	extensions, ok := db.array("extensions")
+	if !ok {
+		return nil
+	}
+	complete := true
+	for _, extension := range extensions {
+		categories, _ := extension.dict.array("categories")
+		endpointSecurity := slices.ContainsFunc(categories, func(c plistValue) bool {
+			return c.kind == "string" && c.text == endpointSecurityCategory
+		})
+		state, _ := extension.dict.text("state")
+		team, _ := extension.dict.text("teamID")
+		if !endpointSecurity || state != activatedEnabled || team == "" {
+			continue
+		}
+		container, _ := extension.dict.dict("container")
+		host, _ := container.text("bundlePath")
+		if host == "" {
+			host, _ = extension.dict.text("originPath")
+		}
+		if !filepath.IsAbs(host) {
+			continue
+		}
+		_, err := sys.readFile(filepath.Join(host, "Contents", "Info.plist"), maxPlistBytes)
+		switch {
+		case err == nil:
+			return boolOf(true)
+		case !errors.Is(err, fs.ErrNotExist):
+			complete = false
+		}
+	}
+	if !complete {
+		return nil
+	}
+	return boolOf(false)
+}
+
 // bundleFound tells whether the bundle at path holds the bundle ID. A bundle that is not there is
 // false.
 func bundleFound(ctx context.Context, sys macSystem, path, id string) *bool {
@@ -428,12 +497,19 @@ func bundleFound(ctx context.Context, sys macSystem, path, id string) *bool {
 	return boolOf(found)
 }
 
-// eitherFound joins two reads of one value: one find is true, and false needs both to be false.
-func eitherFound(a, b *bool) *bool {
-	switch {
-	case a != nil && *a, b != nil && *b:
-		return boolOf(true)
-	case a == nil, b == nil:
+// eitherFound joins reads of one value: one find is true, and false needs each read to be false.
+func eitherFound(reads ...*bool) *bool {
+	complete := true
+	for _, read := range reads {
+		if read == nil {
+			complete = false
+			continue
+		}
+		if *read {
+			return boolOf(true)
+		}
+	}
+	if !complete {
 		return nil
 	}
 	return boolOf(false)
