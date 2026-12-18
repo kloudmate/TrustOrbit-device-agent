@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/read"
+	"github.com/kloudmate/trustorbit-device-agent/internal/region"
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 )
 
@@ -52,13 +53,20 @@ func TestEnrollment(t *testing.T) {
 	if e, err := s.Enrollment(); e != nil || err != nil {
 		t.Fatalf("a fresh store gave %v %v", e, err)
 	}
-	want := Enrollment{DeviceToken: "us.token", OrganizationID: "org", DeviceID: "itm", LocalAccount: "501", IntervalHours: 24}
-	if err := s.SaveEnrollment(want); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Enrollment()
-	if err != nil || got == nil || *got != want {
-		t.Fatalf("enrollment %+v %v", got, err)
+	// Failing checks that the last answer did not name stay apart from none failing, and a sign-out
+	// that the region has not confirmed outlives a restart.
+	for _, want := range []Enrollment{
+		{DeviceToken: "us.token", OrganizationID: "org", DeviceID: "itm", LocalAccount: "501", IntervalHours: 24},
+		{DeviceToken: "us.token", FailingChecks: []region.FailingCheck{}},
+		{DeviceToken: "us.token", FailingChecks: []region.FailingCheck{{CheckID: "chk_2a3b4c5d6e7f8g", Name: "Screen lock"}}, SigningOut: true},
+	} {
+		if err := s.SaveEnrollment(want); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Enrollment()
+		if err != nil || got == nil || !reflect.DeepEqual(*got, want) {
+			t.Fatalf("enrollment %#v %v, want %#v", got, err, want)
+		}
 	}
 	if err := s.DropEnrollment(); err != nil {
 		t.Fatal(err)

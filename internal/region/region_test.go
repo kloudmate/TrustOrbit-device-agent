@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -195,5 +196,92 @@ func TestBuiltInNeedsBothOrigins(t *testing.T) {
 	usAppOrigin = "https://app.example.test"
 	if len(BuiltIn()) != 1 {
 		t.Error("the region with both origins is left out")
+	}
+}
+
+// The failing checks of an answer are kept whole or not at all, as text within their bounds.
+func TestFailingChecks(t *testing.T) {
+	const disk, lock = `{"checkId":"chk_2a3b4c5d6e7f8g","name":"Disk encryption"}`, `{"checkId":"chk_2a3b4c5d6e7f8h","name":"Screen lock"}`
+	many := strings.TrimSuffix(strings.Repeat(disk+",", maxFailingChecks+1), ",")
+	cases := []struct {
+		name   string
+		checks string
+		want   []FailingCheck
+	}{
+		{"all pass", `,"failingChecks":[]`, []FailingCheck{}},
+		{"two failing", `,"failingChecks":[` + disk + `,` + lock + `]`, []FailingCheck{{"chk_2a3b4c5d6e7f8g", "Disk encryption"}, {"chk_2a3b4c5d6e7f8h", "Screen lock"}}},
+		{"absent", ``, nil},
+		{"null", `,"failingChecks":null`, nil},
+		{"not a list", `,"failingChecks":"Disk encryption"`, nil},
+		{"too many", `,"failingChecks":[` + many + `]`, nil},
+		{"bad check ID", `,"failingChecks":[{"checkId":"../x","name":"Disk encryption"}]`, nil},
+		{"empty name", `,"failingChecks":[{"checkId":"chk_2a3b4c5d6e7f8g","name":""}]`, nil},
+		{"control character", `,"failingChecks":[` + lock + `,{"checkId":"chk_2a3b4c5d6e7f8g","name":"Disk\nencryption"}]`, nil},
+		{"right-to-left override", `,"failingChecks":[{"checkId":"chk_2a3b4c5d6e7f8g","name":"Disk \u202eencryption"}]`, nil},
+		{"name at its bound", `,"failingChecks":[{"checkId":"chk_2a3b4c5d6e7f8g","name":"` + strings.Repeat("é", maxCheckNameLength) + `"}]`, []FailingCheck{{"chk_2a3b4c5d6e7f8g", strings.Repeat("é", maxCheckNameLength)}}},
+		{"name past its bound", `,"failingChecks":[{"checkId":"chk_2a3b4c5d6e7f8g","name":"` + strings.Repeat("x", maxCheckNameLength+1) + `"}]`, nil},
+		{"a check twice", `,"failingChecks":[` + disk + `,` + disk + `]`, nil},
+		{"more fields", `,"failingChecks":[{"checkId":"chk_2a3b4c5d6e7f8g","name":"Disk encryption","fix":"run this"}]`, []FailingCheck{{"chk_2a3b4c5d6e7f8g", "Disk encryption"}}},
+	}
+	for _, c := range cases {
+		answer, err := send(t, func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write([]byte(`{"intervalHours":6,"latestVersion":"1.0.0"` + c.checks + `}`))
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if !reflect.DeepEqual(answer.FailingChecks, c.want) {
+			t.Errorf("%s: failing checks %#v, want %#v", c.name, answer.FailingChecks, c.want)
+		}
+	}
+}
+
+func signOut(t *testing.T, handler http.HandlerFunc) error {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	return NewClient().SignOut(context.Background(), SignOutInput{
+		Region:         Region{Name: "us", APIOrigin: server.URL, AppOrigin: "https://app.example.test"},
+		DeviceToken:    token,
+		OrganizationID: orgID,
+		DeviceID:       deviceID,
+	})
+}
+
+// The sign-out succeeds only when the region confirms it with its time.
+func TestSignOut(t *testing.T) {
+	err := signOut(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Method != http.MethodPost || r.URL.Path != "/organizations/"+orgID+"/devices/"+deviceID+"/sign-out" || string(body) != "{}" {
+			t.Errorf("call %s %s %s", r.Method, r.URL.Path, body)
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Origin") != "https://app.example.test" {
+			t.Error("call without the device token or the app origin")
+		}
+		_, _ = w.Write([]byte(`{"signedOutAt":"2026-12-18T09:00:00.000Z"}`))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		status int
+		body   string
+	}{
+		{200, `{}`},
+		{200, `{"signedOutAt":"yesterday"}`},
+		{200, `<html>`},
+		{401, `{"error":{"code":"unauthenticated","requestId":"r"}}`},
+		{500, `{"error":{"code":"internal","requestId":"r"}}`},
+	} {
+		err := signOut(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(c.status)
+			_, _ = w.Write([]byte(c.body))
+		})
+		if err == nil {
+			t.Errorf("%d %s counted as a sign-out", c.status, c.body)
+		}
+		if Unauthenticated(err) != (c.status == 401) {
+			t.Errorf("%d: unauthenticated %v", c.status, Unauthenticated(err))
+		}
 	}
 }
