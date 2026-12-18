@@ -218,7 +218,6 @@ func TestPlist(t *testing.T) {
 	if !xmlPlist([]byte("\xef\xbb\xbf\n<?xml version=\"1.0\"?>")) || xmlPlist([]byte("bplist00")) {
 		t.Error("the kind of a property list is wrong")
 	}
-
 }
 
 func TestNestedPlist(t *testing.T) {
@@ -256,7 +255,8 @@ func TestNestedPlist(t *testing.T) {
 	}
 }
 
-// A nesting past the bound keeps only the kind of its deepest value, and the keys after it.
+// A nesting past the bound keeps only the kind of its deepest value, and the keys after it. The
+// top-level dict counts.
 func TestDeepPlistIsBounded(t *testing.T) {
 	depth := 100000
 	dict, err := parsePlist(plist(`<key>deep</key>` + strings.Repeat("<array>", depth) + strings.Repeat("</array>", depth) + `<key>after</key><string>a</string>`).Data)
@@ -271,6 +271,21 @@ func TestDeepPlistIsBounded(t *testing.T) {
 	}
 	if kept != maxPlistDepth {
 		t.Errorf("%d arrays kept, want %d", kept, maxPlistDepth)
+	}
+	if a, _ := dict.text("after"); a != "a" {
+		t.Errorf("the key after the nesting %q", a)
+	}
+
+	dict, err = parsePlist(plist(`<key>deep</key>` + strings.Repeat("<dict><key>k</key>", depth) + "<true/>" + strings.Repeat("</dict>", depth) + `<key>after</key><string>a</string>`).Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept = 1
+	for next, ok := dict.dict("deep"); ok; next, ok = next.dict("k") {
+		kept++
+	}
+	if kept != maxPlistDepth {
+		t.Errorf("%d dicts kept, want %d", kept, maxPlistDepth)
 	}
 	if a, _ := dict.text("after"); a != "a" {
 		t.Errorf("the key after the nesting %q", a)

@@ -37,7 +37,7 @@ var PasswordManagers = []Product{
 	{Name: "LastPass for Safari", BundleIDs: []string{"com.lastpass.lastpassforsafari"}, Source: "https://itunes.apple.com/lookup?id=6504626762"},
 	{Name: "MacPass", BundleIDs: []string{"com.hicknhacksoftware.MacPass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/macpass"},
 	{Name: "NordPass", BundleIDs: []string{"com.nordsec.nordpass"}, DisplayNames: []string{"NordPass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/nordpass"},
-	{Name: "NordPass for Safari", BundleIDs: []string{"com.nordpass.safari.app.password.manager"}, Source: "https://itunes.apple.com/lookup?id=6443917910"},
+	{Name: "NordPass (Mac App Store)", BundleIDs: []string{"com.nordpass.safari.app.password.manager"}, Source: "https://itunes.apple.com/lookup?id=6443917910"},
 	{Name: "Proton Pass", BundleIDs: []string{"me.proton.pass.electron"}, DisplayNames: []string{"Proton Pass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/proton-pass"},
 	{Name: "Proton Pass for Safari", BundleIDs: []string{"me.proton.pass.catalyst"}, Source: "https://itunes.apple.com/lookup?id=6502835663"},
 	{Name: "RoboForm", BundleIDs: []string{"com.sibersystems.RoboFormMac", "com.SiberSystems.RoboForm"}, DisplayNames: []string{"RoboForm"}, Source: "https://github.com/Homebrew/homebrew-cask/blob/main/Casks/r/roboform.rb"},

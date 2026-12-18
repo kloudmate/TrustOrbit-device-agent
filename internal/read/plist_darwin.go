@@ -179,13 +179,15 @@ func (d plistDict) text(key string) (string, bool) {
 	return v.text, true
 }
 
-// dict gives a dict value. It gives false when the dict does not hold the key as a dict.
+// dict gives a dict value. It gives false when the dict does not hold the key as a dict, or holds
+// one past the depth bound.
 func (d plistDict) dict(key string) (plistDict, bool) {
 	v, ok := d[key]
-	return v.dict, ok && v.kind == "dict"
+	return v.dict, ok && v.kind == "dict" && v.dict != nil
 }
 
-// array gives an array value. It gives false when the dict does not hold the key as an array.
+// array gives an array value. It gives false when the dict does not hold the key as an array. An
+// array past the depth bound reads as empty.
 func (d plistDict) array(key string) ([]plistValue, bool) {
 	v, ok := d[key]
 	return v.array, ok && v.kind == "array"
