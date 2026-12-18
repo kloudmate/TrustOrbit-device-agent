@@ -46,13 +46,7 @@
         <File Id="AgentdExe" Name="agentd.exe" Source="$(var.BinDir)\agentd.exe" KeyPath="yes" />
         <ServiceInstall Name="TrustOrbitAgent" DisplayName="TrustOrbit Agent"
                         Description="Reads the security settings of this device and reports them to its organization."
-                        Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes">
-          <ServiceConfigFailureActions OnInstall="yes" OnReinstall="yes" ResetPeriod="86400">
-            <Failure Action="restart" Delay="60000" />
-            <Failure Action="restart" Delay="60000" />
-            <Failure Action="restart" Delay="300000" />
-          </ServiceConfigFailureActions>
-        </ServiceInstall>
+                        Type="ownProcess" Start="auto" ErrorControl="normal" Account="LocalSystem" Vital="yes" />
         <ServiceControl Id="Service" Name="TrustOrbitAgent" Start="install" Stop="both" Remove="uninstall" Wait="yes" />
         <!-- The source of both parts, with the message file that eventlog.InstallAsEventCreate names. -->
         <RegistryKey Root="HKLM" Key="SYSTEM\CurrentControlSet\Services\EventLog\Application\TrustOrbitAgent">
@@ -74,13 +68,14 @@
     <!--
       prepare makes %ProgramData%\TrustOrbit\agent as LocalSystem under the rule of the token store,
       owner SYSTEM and a protected ACL, and fails on a folder that breaks it or on a reparse point.
-      Its failure rolls the install back.
+      It also sets the recovery of the service: the failure actions of Windows Installer refuse a restart
+      action (error 1939). Its failure rolls the install back.
     -->
     <CustomAction Id="PrepareStore" FileRef="AgentdExe" ExeCommand="prepare" Execute="deferred" Impersonate="no" Return="check" />
     <!-- Starts the user part in the session of the person who installs, when the install has a UI. -->
     <CustomAction Id="StartUserPart" Directory="INSTALLFOLDER" ExeCommand="&quot;[#AgentExe]&quot;" Execute="immediate" Impersonate="yes" Return="asyncNoWait" />
     <InstallExecuteSequence>
-      <Custom Action="PrepareStore" Before="StartServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="PrepareStore" After="InstallServices" Condition="NOT REMOVE~=&quot;ALL&quot;" />
       <Custom Action="StartUserPart" After="InstallFinalize" Condition="NOT REMOVE~=&quot;ALL&quot; AND UILevel &gt;= 3" />
     </InstallExecuteSequence>
   </Package>
