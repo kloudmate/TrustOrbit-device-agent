@@ -218,6 +218,78 @@ func TestPlist(t *testing.T) {
 	}
 }
 
+func TestNestedPlist(t *testing.T) {
+	dict, err := parsePlist(plist(`<key>list</key><array><dict><key>s</key><string>v</string></dict><string>x</string><array/></array>` +
+		`<key>d</key><dict><key>e</key><dict><key>n</key><integer>2</integer></dict></dict>`).Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, ok := dict.array("list")
+	if !ok || len(list) != 3 || list[1].text != "x" || list[2].kind != "array" {
+		t.Fatalf("array %+v %v", list, ok)
+	}
+	if s, ok := list[0].dict.text("s"); s != "v" || !ok {
+		t.Errorf("dict in an array %q %v", s, ok)
+	}
+	d, _ := dict.dict("d")
+	e, ok := d.dict("e")
+	if n, held, err := e.number("n"); !ok || n != 2 || !held || err != nil {
+		t.Errorf("dict in a dict %v %v %v %v", ok, n, held, err)
+	}
+	if _, ok := dict.dict("list"); ok {
+		t.Error("an array read as a dict")
+	}
+	if _, ok := dict.array("missing"); ok {
+		t.Error("a missing key read as an array")
+	}
+	for _, bad := range []string{
+		`<plist><dict><key>a</key><array><string>x</string></dict></plist>`,
+		`<plist><dict><key>a</key><dict><key>b</key></dict></dict></plist>`,
+		`<plist><dict><key>a</key><array><dict><true/></dict></array></dict></plist>`,
+	} {
+		if _, err := parsePlist([]byte(bad)); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}
+
+// A nesting past the bound keeps only the kind of its deepest value, and the keys after it. The
+// top-level dict counts.
+func TestDeepPlistIsBounded(t *testing.T) {
+	depth := 100000
+	dict, err := parsePlist(plist(`<key>deep</key>` + strings.Repeat("<array>", depth) + strings.Repeat("</array>", depth) + `<key>after</key><string>a</string>`).Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := 1
+	value := dict["deep"]
+	for len(value.array) > 0 {
+		value = value.array[0]
+		kept++
+	}
+	if kept != maxPlistDepth {
+		t.Errorf("%d arrays kept, want %d", kept, maxPlistDepth)
+	}
+	if a, _ := dict.text("after"); a != "a" {
+		t.Errorf("the key after the nesting %q", a)
+	}
+
+	dict, err = parsePlist(plist(`<key>deep</key>` + strings.Repeat("<dict><key>k</key>", depth) + "<true/>" + strings.Repeat("</dict>", depth) + `<key>after</key><string>a</string>`).Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept = 1
+	for next, ok := dict.dict("deep"); ok; next, ok = next.dict("k") {
+		kept++
+	}
+	if kept != maxPlistDepth {
+		t.Errorf("%d dicts kept, want %d", kept, maxPlistDepth)
+	}
+	if a, _ := dict.text("after"); a != "a" {
+		t.Errorf("the key after the nesting %q", a)
+	}
+}
+
 // A binary property list is converted by plutil, and only an Info.plist that names a listed ID is.
 func TestBinaryPlistIsConverted(t *testing.T) {
 	m := newRecordedMac()
