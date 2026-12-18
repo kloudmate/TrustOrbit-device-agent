@@ -16,23 +16,30 @@ type Product struct {
 }
 
 // PasswordManagers are the listed password managers. The agent reads only whether one is
-// installed, never anything from it. The Passwords app comes with macOS 15 and later, in
+// installed as an app, never anything from it. The Passwords app comes with macOS 15 and later, in
 // /System/Applications. Apple lists its ID for iPhone and iPad, and the Mac app has the same one.
-// Dashlane is not listed: it runs only in the browser.
+// An app of the Mac App Store names Apple's lookup of the store as its source, which gives the
+// bundle ID of the app. Only Mac apps are listed, not iPhone and iPad apps that run on a Mac. So
+// Dashlane, whose app on the Mac is its iPhone and iPad app, is not listed. Nor is an app that only
+// holds a Safari extension, as the agent reads no Safari extension.
 var PasswordManagers = []Product{
 	{Name: "Passwords", BundleIDs: []string{PasswordsAppID}, Source: "https://support.apple.com/guide/deployment/bundle-ids-for-native-iphone-and-ipad-apps-depece748c41/web"},
 	{Name: "1Password", BundleIDs: []string{"com.1password.1password", "com.agilebits.onepassword7"}, DisplayNames: []string{"1Password"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/1password"},
 	{Name: "Bitwarden", BundleIDs: []string{"com.bitwarden.desktop"}, DisplayNames: []string{"Bitwarden"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/bitwarden"},
 	{Name: "Enpass", BundleIDs: []string{"in.sinew.Enpass-Desktop.App"}, DisplayNames: []string{"Enpass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/enpass"},
+	{Name: "Enpass (Mac App Store)", BundleIDs: []string{"in.sinew.Enpass-Desktop"}, Source: "https://itunes.apple.com/lookup?id=732710998"},
 	{Name: "KeePass", DisplayNames: []string{"KeePass Password Safe"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/keepass"},
 	{Name: "KeePassXC", BundleIDs: []string{"org.keepassxc.keepassxc"}, DisplayNames: []string{"KeePassXC"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/keepassxc"},
 	{Name: "Keeper", BundleIDs: []string{"com.keepersecurity.passwordmanager"}, DisplayNames: []string{"Keeper Password Manager"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/keeper-password-manager"},
+	{Name: "Keeper (Mac App Store)", BundleIDs: []string{"com.callpod.keepermac.lite"}, Source: "https://itunes.apple.com/lookup?id=414781829"},
 	{Name: "LastPass", BundleIDs: []string{"com.lastpass.lastpassmacdesktop", "com.lastpass.LastPass"}, DisplayNames: []string{"LastPass Universal Windows Installer", "LastPass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/lastpass"},
 	{Name: "MacPass", BundleIDs: []string{"com.hicknhacksoftware.MacPass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/macpass"},
 	{Name: "NordPass", BundleIDs: []string{"com.nordsec.nordpass"}, DisplayNames: []string{"NordPass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/nordpass"},
 	{Name: "Proton Pass", BundleIDs: []string{"me.proton.pass.electron"}, DisplayNames: []string{"Proton Pass"}, Source: "https://github.com/fleetdm/fleet/tree/main/ee/maintained-apps/outputs/proton-pass"},
 	{Name: "RoboForm", BundleIDs: []string{"com.sibersystems.RoboFormMac", "com.SiberSystems.RoboForm"}, DisplayNames: []string{"RoboForm"}, Source: "https://github.com/Homebrew/homebrew-cask/blob/main/Casks/r/roboform.rb"},
+	{Name: "Sticky Password", DisplayNames: []string{"Sticky Password"}, Source: "https://advanceduninstaller.com/Sticky-Password-cfbf7b1c7f59ed85b84cd698c811f56d-application.htm"},
 	{Name: "Strongbox", BundleIDs: []string{"com.markmcguill.strongbox.mac.pro"}, Source: "https://doesitarm.com/app/strongbox"},
+	{Name: "Strongbox (Non-Universal)", BundleIDs: []string{"com.markmcguill.strongbox.mac"}, Source: "https://itunes.apple.com/lookup?id=1270075435"},
 }
 
 // PasswordsAppID is the bundle ID of the Passwords app of macOS.
