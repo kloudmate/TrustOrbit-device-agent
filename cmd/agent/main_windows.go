@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/draw"
 	"image/png"
 	"runtime"
 	"sync"
 	"time"
+	"unsafe"
 
 	"fyne.io/systray"
 	"golang.org/x/sys/windows"
@@ -41,6 +43,102 @@ func openURL(address string) error {
 	}
 	defer windows.CoUninitialize()
 	return windows.ShellExecute(0, verb, target, nil, nil, windows.SW_SHOWNORMAL)
+}
+
+const idYes = 6
+
+// confirmSignOut asks the person to confirm the sign-out, in a dialog of fixed text whose default
+// is No.
+func confirmSignOut() bool {
+	text, err := windows.UTF16PtrFromString("Sign out of TrustOrbit on this device? Your organization sees that you signed out, and this device stops reporting until you sign in again.")
+	if err != nil {
+		return false
+	}
+	caption, err := windows.UTF16PtrFromString("TrustOrbit")
+	if err != nil {
+		return false
+	}
+	answer, err := windows.MessageBox(0, text, caption, windows.MB_YESNO|windows.MB_ICONQUESTION|windows.MB_DEFBUTTON2|windows.MB_SETFOREGROUND|windows.MB_TOPMOST)
+	return err == nil && answer == idYes
+}
+
+// fyne.io/systray v1.12.2 adds its icon with this ID to a hidden window of this class. A test pins
+// that version, as notify shows its notification on that icon.
+const (
+	trayWindowClass = "SystrayClass"
+	trayIconID      = 100
+)
+
+// notifyIconData is NOTIFYICONDATAW, as fyne.io/systray lays it out.
+type notifyIconData struct {
+	Size                       uint32
+	Wnd                        windows.Handle
+	ID, Flags, CallbackMessage uint32
+	Icon                       windows.Handle
+	Tip                        [128]uint16
+	State, StateMask           uint32
+	Info                       [256]uint16
+	Timeout, Version           uint32
+	InfoTitle                  [64]uint16
+	InfoFlags                  uint32
+	GuidItem                   windows.GUID
+	BalloonIcon                windows.Handle
+}
+
+var (
+	shellNotifyIcon = windows.NewLazySystemDLL("shell32.dll").NewProc("Shell_NotifyIconW")
+	findWindowEx    = windows.NewLazySystemDLL("user32.dll").NewProc("FindWindowExW")
+)
+
+// notify shows one notification that names a check, on the icon of the menu. It changes only the
+// notification of the icon, never its picture or its tooltip.
+func notify(check string) error {
+	const (
+		nimModify            = 0x1
+		nifInfo              = 0x10
+		niifInfo             = 0x1
+		niifRespectQuietTime = 0x80
+	)
+	window, err := trayWindow()
+	if err != nil {
+		return err
+	}
+	data := notifyIconData{Wnd: window, ID: trayIconID, Flags: nifInfo, InfoFlags: niifInfo | niifRespectQuietTime}
+	data.Size = uint32(unsafe.Sizeof(data))
+	info, err := windows.UTF16FromString("Check failing: " + check)
+	if err != nil {
+		return err
+	}
+	title, err := windows.UTF16FromString("TrustOrbit")
+	if err != nil {
+		return err
+	}
+	copy(data.Info[:len(data.Info)-1], info)
+	copy(data.InfoTitle[:len(data.InfoTitle)-1], title)
+	if ok, _, err := shellNotifyIcon.Call(nimModify, uintptr(unsafe.Pointer(&data))); ok == 0 {
+		return err
+	}
+	return nil
+}
+
+// trayWindow finds the hidden window of the menu icon among the windows of this process.
+func trayWindow() (windows.Handle, error) {
+	class, err := windows.UTF16PtrFromString(trayWindowClass)
+	if err != nil {
+		return 0, err
+	}
+	process := windows.GetCurrentProcessId()
+	var window uintptr
+	for {
+		window, _, err = findWindowEx.Call(0, window, uintptr(unsafe.Pointer(class)), 0)
+		if window == 0 {
+			return 0, fmt.Errorf("no window of the menu icon: %w", err)
+		}
+		var pid uint32
+		if _, err := windows.GetWindowThreadProcessId(windows.HWND(window), &pid); err == nil && pid == process {
+			return windows.Handle(window), nil
+		}
+	}
 }
 
 // readSessionLock gives nil: the service reads the settings of the person in HKU itself.

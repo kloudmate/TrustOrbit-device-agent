@@ -18,3 +18,12 @@ A report holds only these fields. Their schema is `schema/report-v1.json`, versi
 - On Windows the settings of a person can be read only while the person is logged on. The service keeps the last values that it read, so a logoff and a reboot change no report.
 - The agent reads no browser or Safari extension, on either system.
 - The built-in lists of products live in `internal/read/products.go`. A change of a list is a new agent version.
+
+## What the region sends back
+
+The answer to a report holds data only, never a command: the report interval, the latest version of the agent, and the failing checks. Each failing check is a built-in check of TrustOrbit, with its ID and its short name, such as "Screen lock". The menu shows them in one line, "All checks pass" or "2 checks failing: Disk encryption, Screen lock", and "Open Your devices" shows the details. When a check starts failing, the agent shows one notification that names only the check: none while it stays failing, none when it passes, and none for checks that already failed before a sign-in.
+
+## Sign out and quit
+
+- **Sign out** asks to confirm. The service then tells TrustOrbit, which ends the device token and shows "Signed out by the person", with the time, to the person and to the Owners and Admins. Only after TrustOrbit confirms does the service delete the token and the kept values of the person. Until then the menu says "Signing out…", and the service tries again when TrustOrbit cannot be reached. The device then sends nothing until a person signs it in again.
+- **Quit** closes the menu until the next login. The service keeps reading and reporting.
