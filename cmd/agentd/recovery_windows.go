@@ -21,6 +21,10 @@ var (
 	recoveryResetPeriod = uint32(24 * time.Hour / time.Second)
 )
 
+// recoveryAccess is the access that the recovery settings need: a restart action is refused with
+// "Access is denied" unless the handle also holds SERVICE_START.
+const recoveryAccess = windows.SERVICE_CHANGE_CONFIG | windows.SERVICE_START
+
 // recoveryService is the part of a service that the recovery settings need.
 type recoveryService interface {
 	SetRecoveryActions(recoveryActions []mgr.RecoveryAction, resetPeriod uint32) error
@@ -52,7 +56,7 @@ func recoverService() error {
 	if err != nil {
 		return err
 	}
-	h, err := windows.OpenService(m.Handle, name, windows.SERVICE_CHANGE_CONFIG)
+	h, err := windows.OpenService(m.Handle, name, recoveryAccess)
 	if err != nil {
 		return fmt.Errorf("open the service: %w", err)
 	}

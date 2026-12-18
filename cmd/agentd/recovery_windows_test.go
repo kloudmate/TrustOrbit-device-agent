@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
@@ -55,5 +56,15 @@ func TestRecoveryReturnsEachRefusal(t *testing.T) {
 	}
 	if err := configureRecovery(&fakeRecovery{nonCrashErr: refused}); !errors.Is(err, refused) {
 		t.Errorf("flag refusal gave %v", err)
+	}
+}
+
+// A restart action needs SERVICE_START on the handle as well as SERVICE_CHANGE_CONFIG: without it
+// the install step failed with "Access is denied" on a real install.
+func TestRecoveryOpensTheServiceWithTheRightToStartIt(t *testing.T) {
+	for _, right := range []uint32{windows.SERVICE_CHANGE_CONFIG, windows.SERVICE_START} {
+		if recoveryAccess&right != right {
+			t.Errorf("recoveryAccess %#x lacks %#x", recoveryAccess, right)
+		}
 	}
 }
