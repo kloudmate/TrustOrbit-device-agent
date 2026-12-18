@@ -9,8 +9,8 @@ The agent is under development. No release exists yet.
 - Disk encryption: FileVault on macOS, BitLocker on Windows.
 - Screen lock: whether a password is asked when the screen wakes, and the idle time before the lock.
 - Automatic system updates.
-- Antivirus. On macOS, XProtect counts when it is present and on. Else the agent reads only whether an antivirus app is installed.
-- A password manager. The agent reads only whether one is installed. On macOS 15 and later, the Passwords app of macOS counts.
+- Antivirus. On macOS, XProtect counts when it is present and on, and so does any security product with an active Endpoint Security extension. Else the agent reads only whether an antivirus app is installed.
+- A password manager. The agent reads only whether one is installed as an app, never a browser or Safari extension. On macOS 15 and later, the Passwords app of macOS counts.
 - The name, version, build and architecture of the system, and the agent's own version.
 
 `docs/published-list.md` will list each field, its type and how the agent reads it on each system. TrustOrbit refuses a report with a field that is not on that list.
