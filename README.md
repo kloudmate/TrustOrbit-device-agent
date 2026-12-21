@@ -66,6 +66,10 @@ go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 
 The macOS installer is built on a Mac with `packaging/macos/build-pkg.sh`, which takes `VERSION`, `API_ORIGIN` and `APP_ORIGIN` from the environment. `packaging/macos/uninstall.sh`, run with `sudo`, removes the agent.
 
+The Windows installers are built on Windows with `packaging/windows/build-msi.ps1`, which takes the same three inputs.
+
+A version is three numbers of 1 to 4 digits each, such as `0.1.0`: it matches `^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`, the only rule the region accepts. On Windows the major and minor numbers are also at most 255, a limit of Windows Installer. A release tag is `v` and that version, such as `v0.1.0`. Both build scripts refuse any other version before they build anything.
+
 Test builds are not signed with a release identity: on macOS they are signed ad hoc with the hardened runtime. Release installers are signed: with an Apple Developer ID and notarized on macOS, and with a code signing certificate on Windows.
 
 ## Report a security fault
