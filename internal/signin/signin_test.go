@@ -1,6 +1,7 @@
 package signin
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -43,7 +44,9 @@ type fakeRegion struct {
 	enrolls   []region.EnrollInput
 	enrollErr []error
 	requests  int
-	tries     []region.CodeTry
+	// noNonceFrom is the first request that answers no nonce, or 0 for none.
+	noNonceFrom int
+	tries       []region.CodeTry
 }
 
 func (f *fakeRegion) Providers(context.Context, region.Region) ([]string, error) {
@@ -69,6 +72,9 @@ func (f *fakeRegion) RequestCode(context.Context, region.Region, string) (string
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.requests++
+	if f.noNonceFrom > 0 && f.requests >= f.noNonceFrom {
+		return "", nil
+	}
 	return fmt.Sprintf("%043d", f.requests), nil
 }
 
@@ -126,6 +132,7 @@ type testPage struct {
 	*Page
 	region  *fakeRegion
 	service *fakeService
+	logs    *bytes.Buffer
 	now     time.Time
 	mu      sync.Mutex
 	client  *http.Client
@@ -133,7 +140,7 @@ type testPage struct {
 
 func startPage(t *testing.T) *testPage {
 	t.Helper()
-	tp := &testPage{region: &fakeRegion{}, service: &fakeService{}, now: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}
+	tp := &testPage{region: &fakeRegion{}, service: &fakeService{}, logs: &bytes.Buffer{}, now: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}
 	page, err := Start(Input{
 		Region:  region.Region{Name: "us", APIOrigin: "https://api.example.test", AppOrigin: "https://app.example.test"},
 		Calls:   tp.region,
@@ -145,7 +152,7 @@ func startPage(t *testing.T) *testPage {
 			defer tp.mu.Unlock()
 			return tp.now
 		},
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: slog.New(slog.NewTextHandler(tp.logs, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -162,6 +169,17 @@ func startPage(t *testing.T) *testPage {
 		}
 	})
 	return tp
+}
+
+// logsHoldNone fails when a log line of the page holds one of the values.
+func (tp *testPage) logsHoldNone(t *testing.T, values ...string) {
+	t.Helper()
+	logs := tp.logs.String()
+	for _, v := range values {
+		if strings.Contains(logs, v) {
+			t.Errorf("a log line holds %q: %s", v, logs)
+		}
+	}
 }
 
 func (tp *testPage) advance(d time.Duration) {
@@ -386,6 +404,7 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 	if afterPost.Code != http.StatusGone || len(tp.region.enrolls) != 2 {
 		t.Errorf("a POST after the end answered %d", afterPost.Code)
 	}
+	tp.logsHoldNone(t, fmt.Sprintf("%043d", 1), "123456", "anna@example.test", sessionToken, deviceToken)
 }
 
 // Each try of the code carries the nonce of the newest request, which the page never shows.
@@ -407,6 +426,24 @@ func TestCodeCarriesTheNonceOfItsRequest(t *testing.T) {
 		if try.Nonce != newest || try.Email != "anna@example.test" {
 			t.Errorf("try %+v", try)
 		}
+	}
+	tp.logsHoldNone(t, newest, "123456", "654321", "anna@example.test")
+}
+
+// A request that answers no nonce, throttled or past the nonces of the email, keeps the nonce of
+// the email's earlier request. Another email starts with none.
+func TestCodeKeepsTheNonceOfTheEmail(t *testing.T) {
+	tp := startPage(t)
+	tp.region.noNonceFrom = 2
+	first := fmt.Sprintf("%043d", 1)
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	tp.post(t, "code", url.Values{"email": {"ben@example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	tries := tp.region.tries
+	if len(tries) != 2 || tries[0].Nonce != first || tries[1].Nonce != "" || tries[1].Email != "ben@example.test" {
+		t.Fatalf("tries %+v", tries)
 	}
 }
 

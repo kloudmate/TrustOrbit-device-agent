@@ -150,16 +150,17 @@ func (c *Client) TradeCode(ctx context.Context, in CodeTrade) (SignIn, error) {
 // shortens a wait.
 func (c *Client) RequestCode(ctx context.Context, r Region, email string) (string, error) {
 	var answer struct {
-		NextCodeAt string `json:"nextCodeAt"`
-		Nonce      string `json:"nonce"`
+		NextCodeAt string          `json:"nextCodeAt"`
+		Nonce      json.RawMessage `json:"nonce"`
 	}
 	if err := c.callJSON(ctx, call{region: r, method: http.MethodPost, path: "/agent/sign-in/code", want: http.StatusAccepted}, map[string]any{"email": email}, &answer); err != nil {
 		return "", err
 	}
-	if !noncePattern.MatchString(answer.Nonce) {
+	var nonce string
+	if json.Unmarshal(answer.Nonce, &nonce) != nil || !noncePattern.MatchString(nonce) {
 		return "", nil
 	}
-	return answer.Nonce, nil
+	return nonce, nil
 }
 
 // VerifyCode trades an emailed code for a session of host agent.

@@ -350,6 +350,11 @@ func (p *Page) requestCode(ctx context.Context, email string) {
 		return
 	}
 	p.mu.Lock()
+	// A throttled request, or one past the nonces of the email, answers none, while the nonce of an
+	// earlier request of the same email still holds for the open code.
+	if nonce == "" && email == p.email {
+		nonce = p.nonce
+	}
 	p.step, p.email, p.nonce, p.message = stepCode, email, nonce, ""
 	p.mu.Unlock()
 }

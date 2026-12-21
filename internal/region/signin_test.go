@@ -110,13 +110,15 @@ func TestSignInCalls(t *testing.T) {
 	}
 }
 
-// A request with no nonce, or with one off its shape, gives none, and a try with none sends none.
+// A request with no nonce, or with one off its shape or of another type, gives none, and a try with none sends none.
 func TestCodeWithNoNonce(t *testing.T) {
 	c, ctx := NewClient(), context.Background()
 	for name, body := range map[string]string{
-		"no nonce":           `{"nextCodeAt":"2026-12-16T10:01:00.000Z"}`,
-		"a short nonce":      `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce[1:] + `"}`,
-		"a nonce off base64": `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce[1:] + `/"}`,
+		"no nonce":            `{"nextCodeAt":"2026-12-16T10:01:00.000Z"}`,
+		"a short nonce":       `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce[1:] + `"}`,
+		"a nonce off base64":  `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce[1:] + `/"}`,
+		"a nonce of a number": `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":1}`,
+		"a null nonce":        `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":null}`,
 	} {
 		r, _ := stubSignIn(t, map[string]answerOf{"/agent/sign-in/code": {202, body}})
 		got, err := c.RequestCode(ctx, r, "anna@example.test")
