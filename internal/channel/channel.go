@@ -134,6 +134,8 @@ type Peer struct {
 	// the console uid already rules out other sessions.
 	Session        uint32
 	ConsoleSession uint32
+	// Process is the process ID of the peer on Windows. macOS leaves it 0.
+	Process uint32
 }
 
 type Rules struct {
@@ -203,6 +205,7 @@ func Serve(ctx context.Context, in ServeInput) error {
 	stop := context.AfterFunc(ctx, func() { in.Listener.Close() })
 	defer stop()
 	open := make(chan struct{}, MaxConnections)
+	rejected := &rejections{}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -224,19 +227,19 @@ func Serve(ctx context.Context, in ServeInput) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-open }()
-			serveConn(conn, in)
+			serveConn(conn, in, rejected)
 		}()
 	}
 }
 
-func serveConn(conn Conn, in ServeInput) {
+func serveConn(conn Conn, in ServeInput, rejected *rejections) {
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(ExchangeTimeout)); err != nil {
 		in.Logger.Warn("channel connection closed", "cause", "deadline")
 		return
 	}
 	reader := bufio.NewReaderSize(conn, 4096)
-	answer := answerOf(conn, reader, in)
+	answer := answerOf(conn, reader, in, rejected)
 	line, err := json.Marshal(answer)
 	if err != nil {
 		in.Logger.Error("channel answer not written", "cause", "encode")
@@ -255,7 +258,7 @@ func serveConn(conn Conn, in ServeInput) {
 
 // answerOf reads the request before the peer check, so neither end waits on a full pipe. The peer
 // check still comes before any use of the request.
-func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
+func answerOf(conn Conn, reader *bufio.Reader, in ServeInput, rejected *rejections) Answer {
 	req, readErr := readRequest(reader)
 	peer, err := conn.Peer()
 	if err != nil {
@@ -263,9 +266,12 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 		return Answer{Error: ErrorPeerRejected}
 	}
 	if err := Admit(peer, in.Rules); err != nil {
-		in.Logger.Warn("channel peer rejected", "cause", err.Error())
+		if rejected.first(peer, err.Error()) {
+			in.Logger.Info("channel peer rejected", "cause", err.Error())
+		}
 		return Answer{Error: ErrorPeerRejected}
 	}
+	rejected.admitted(peer)
 	if readErr != nil || !req.wellFormed() {
 		return Answer{Error: ErrorBadRequest}
 	}
@@ -296,6 +302,48 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 		return Answer{SigningOut: true}
 	}
 	return Answer{Error: ErrorBadRequest}
+}
+
+// maxRejectedPeers bounds the peers whose last refusal the service remembers.
+const maxRejectedPeers = 64
+
+// rejections keeps the last refusal of each peer, so a peer that retries the same refused request
+// each minute logs once, and again only when its cause changes. The refusal itself never changes.
+type rejections struct {
+	mu    sync.Mutex
+	cause map[rejectedPeer]string
+}
+
+type rejectedPeer struct {
+	account string
+	session uint32
+	process uint32
+}
+
+func keyOf(p Peer) rejectedPeer {
+	return rejectedPeer{account: p.Account, session: p.Session, process: p.Process}
+}
+
+// first tells whether this refusal is new for the peer.
+func (r *rejections) first(p Peer, cause string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := keyOf(p)
+	if last, ok := r.cause[key]; ok && last == cause {
+		return false
+	}
+	if r.cause == nil || len(r.cause) >= maxRejectedPeers {
+		r.cause = map[rejectedPeer]string{}
+	}
+	r.cause[key] = cause
+	return true
+}
+
+// admitted forgets the refusal of a peer, so a later refusal logs again.
+func (r *rejections) admitted(p Peer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.cause, keyOf(p))
 }
 
 // ReadLine reads one line of at most MaxLine bytes, without its newline.

@@ -398,7 +398,7 @@ func (c *serverConn) Peer() (Peer, error) {
 		}
 		c.proc = proc
 	}
-	var p Peer
+	p := Peer{Process: pid}
 	var err error
 	if p.Account, p.Session, err = c.clientIdentity(); err != nil {
 		return Peer{}, err

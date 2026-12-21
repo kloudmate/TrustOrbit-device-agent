@@ -56,6 +56,8 @@ type agent struct {
 
 	lock lockSender
 
+	statusFailure statusFailure
+
 	mu     sync.Mutex
 	status *channel.Status
 	checks menu.Watch
@@ -116,9 +118,12 @@ func (a *agent) poll(ctx context.Context) {
 	a.mu.Lock()
 	if err != nil {
 		a.status = nil
-		a.logger.Warn("service status not read", "cause", "channel")
+		if cause, log := a.statusFailure.failed(err); log {
+			a.logger.Warn("service status not read", "cause", cause)
+		}
 	} else {
 		a.status = &status
+		a.statusFailure.read()
 	}
 	notices := a.checks.Notices(a.status)
 	offer := err == nil && status.State == channel.StateNeedsSignIn && !a.offered
