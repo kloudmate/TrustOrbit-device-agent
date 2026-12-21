@@ -140,7 +140,7 @@ func (a *agent) follow(id menu.ItemID, item *systray.MenuItem) {
 			a.signOut()
 			continue
 		case menu.CheckNow:
-			a.checkNow()
+			a.checkNow(context.Background())
 			continue
 		case menu.Quit:
 			// The menu goes until the next login. The service keeps reading and reporting.
@@ -190,26 +190,35 @@ func (a *agent) poll(ctx context.Context) {
 	a.refreshMenu()
 }
 
-func (a *agent) menuItems() []menu.Item {
+func (a *agent) menuInput() menu.Input {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return menu.Items(menu.Input{Status: a.status, Stopped: a.stopped, Blocked: a.blocked, AppOrigin: a.region.AppOrigin})
+	return menu.Input{Status: a.status, Stopped: a.stopped, Blocked: a.blocked, AppOrigin: a.region.AppOrigin}
+}
+
+func (a *agent) menuItems() []menu.Item {
+	return menu.Items(a.menuInput())
 }
 
 func (a *agent) refreshMenu() {
 	a.paint.Lock()
 	defer a.paint.Unlock()
-	items := a.menuItems()
-	if icon := menu.IconOf(items); icon != a.icon {
+	in := a.menuInput()
+	if icon := menu.IconOf(in); icon != a.icon {
 		a.icon = icon
 		setIcon(icon.PNG())
 	}
-	for _, it := range items {
+	for _, it := range menu.Items(in) {
 		item, ok := a.items[it.ID]
 		if !ok {
 			continue
 		}
 		item.SetTitle(it.Title)
+		if it.Clickable {
+			item.Enable()
+		} else {
+			item.Disable()
+		}
 		if it.Shown {
 			item.Show()
 		} else {
@@ -322,11 +331,15 @@ func (a *agent) signOut() {
 	a.refreshSoon()
 }
 
-// checkNow asks the service to read the device and report at once. The service takes at most one
-// each minute, and still waits out a wait that the region asked for.
-func (a *agent) checkNow() {
-	if err := (service{}).CheckNow(); err != nil {
+// checkNow asks the service to read the device and report at once, with the screen lock of this
+// session read now, so the report holds a change the person just made. The service takes it only
+// while its status says it is ready.
+func (a *agent) checkNow(ctx context.Context) {
+	lock := readSessionLock(ctx)
+	if err := (service{}).CheckNow(lock); err != nil {
 		a.logger.Warn("check now not asked", "cause", "channel")
+	} else if lock != nil {
+		a.lock.kept(lock)
 	}
 	a.refreshSoon()
 }
@@ -422,8 +435,8 @@ func (s service) SignOut() error {
 	return nil
 }
 
-func (s service) CheckNow() error {
-	answer, err := s.exchange(channel.Request{Kind: channel.KindCheckNow})
+func (s service) CheckNow(lock *read.SessionLock) error {
+	answer, err := s.exchange(channel.Request{Kind: channel.KindCheckNow, SessionLock: lock})
 	if err != nil {
 		return err
 	}

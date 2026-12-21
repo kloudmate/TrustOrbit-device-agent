@@ -82,58 +82,58 @@ func TestOnlyTheRuledSignOutAndQuit(t *testing.T) {
 }
 
 type line struct {
-	id    ItemID
-	title string
+	id        ItemID
+	title     string
+	clickable bool
 }
 
-// The menu of each state, top to bottom, and its icon: the warning icon exactly when the problem
-// line shows.
+// The menu of each state, top to bottom, and its icon. The problem line is a status that no click
+// takes. Check now is clickable only while the service would take it.
 func TestMenuOfEachState(t *testing.T) {
 	failing := []region.FailingCheck{disk, lock}
-	signedIn := []line{{CheckNow, "Check now"}, {MyDevices, "My devices"}, {Separator, ""}, {SignOut, "Sign out"}, {Quit, "Quit"}}
-	problem := func(title string, rest []line) []line { return append([]line{{Problem, title}}, rest...) }
+	tail := []line{{MyDevices, "My devices", true}, {Separator, "", false}, {SignOut, "Sign out", true}, {Quit, "Quit", true}}
+	signedIn := func(ready bool, top ...line) []line {
+		return append(append(top, line{CheckNow, "Check now", ready}), tail...)
+	}
+	signIn := []line{{MyDevices, "My devices", true}, {Separator, "", false}, {SignIn, "Sign in", true}, {Quit, "Quit", true}}
+	bare := []line{{MyDevices, "My devices", true}, {Separator, "", false}, {Quit, "Quit", true}}
+	problem := func(title string) line { return line{Problem, title, false} }
 	cases := []struct {
 		name string
 		in   Input
 		want []line
+		icon Icon
 	}{
-		{"service does not answer", Input{Stopped: true}, []line{{Problem, "Agent stopped"}, {MyDevices, "My devices"}, {Separator, ""}, {Quit, "Quit"}}},
-		{"service refused this user part", Input{}, []line{{MyDevices, "My devices"}, {Separator, ""}, {Quit, "Quit"}}},
-		{"needs sign-in", Input{Status: &channel.Status{State: channel.StateNeedsSignIn, FailingChecks: failing}},
-			problem("Sign in needed", []line{{MyDevices, "My devices"}, {Separator, ""}, {SignIn, "Sign in"}, {Quit, "Quit"}})},
-		{"sign-in blocked", Input{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true},
-			problem("Sign-in blocked", []line{{MyDevices, "My devices"}, {Separator, ""}, {SignIn, "Sign in"}, {Quit, "Quit"}})},
-		{"reporting, no answer yet", Input{Status: &channel.Status{State: channel.StateReporting}}, signedIn},
-		{"reporting, all pass", Input{Status: &channel.Status{State: channel.StateReporting, FailingChecks: []region.FailingCheck{}}}, signedIn},
-		{"reporting, a blocked page no longer counts", Input{Status: &channel.Status{State: channel.StateReporting}, Blocked: true}, signedIn},
-		{"one check failing", Input{Status: &channel.Status{State: channel.StateReporting, FailingChecks: []region.FailingCheck{lock}}},
-			problem("1 check failing", signedIn)},
+		{"service does not answer", Input{Stopped: true}, append([]line{problem("Agent stopped")}, bare...), IconWarning},
+		{"service refused this user part", Input{}, bare, IconPlain},
+		{"needs sign-in: no line, as Sign in says it", Input{Status: &channel.Status{State: channel.StateNeedsSignIn, FailingChecks: failing}}, signIn, IconWarning},
+		{"sign-in blocked", Input{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true}, append([]line{problem("Sign-in blocked")}, signIn...), IconWarning},
+		{"reporting, no answer yet", Input{Status: &channel.Status{State: channel.StateReporting, CheckNowReady: true}}, signedIn(true), IconPlain},
+		{"reporting, all pass", Input{Status: &channel.Status{State: channel.StateReporting, CheckNowReady: true, FailingChecks: []region.FailingCheck{}}}, signedIn(true), IconPlain},
+		{"reporting, a blocked page no longer counts", Input{Status: &channel.Status{State: channel.StateReporting, CheckNowReady: true}, Blocked: true}, signedIn(true), IconPlain},
+		{"reporting, Check now not ready, as in a wait of the region", Input{Status: &channel.Status{State: channel.StateReporting}}, signedIn(false), IconPlain},
+		{"one check failing", Input{Status: &channel.Status{State: channel.StateReporting, CheckNowReady: true, FailingChecks: []region.FailingCheck{lock}}},
+			signedIn(true, problem("1 check failing")), IconWarning},
 		{"two checks failing and an update", Input{Status: &channel.Status{State: channel.StateReporting, UpdateAvailable: true, FailingChecks: failing}},
-			[]line{{Problem, "2 checks failing"}, {CheckNow, "Check now"}, {MyDevices, "My devices"}, {Update, "Update available"}, {Separator, ""}, {SignOut, "Sign out"}, {Quit, "Quit"}}},
-		{"clock before offline and checks", Input{Status: &channel.Status{State: channel.StateClock, FailingChecks: failing}}, problem("Fix clock", signedIn)},
-		{"offline before checks", Input{Status: &channel.Status{State: channel.StateOffline, FailingChecks: failing}}, problem("Offline", signedIn)},
-		{"paused before checks", Input{Status: &channel.Status{State: channel.StatePaused, FailingChecks: failing}}, problem("Paused", signedIn)},
-		{"signing out", Input{Status: &channel.Status{State: channel.StateSigningOut, FailingChecks: failing}},
-			[]line{{MyDevices, "My devices"}, {Separator, ""}, {Quit, "Quit"}}},
+			[]line{problem("2 checks failing"), {CheckNow, "Check now", false}, {MyDevices, "My devices", true}, {Update, "Update available", true}, {Separator, "", false}, {SignOut, "Sign out", true}, {Quit, "Quit", true}}, IconWarning},
+		{"clock before checks", Input{Status: &channel.Status{State: channel.StateClock, CheckNowReady: true, FailingChecks: failing}}, signedIn(true, problem("Fix clock")), IconWarning},
+		{"offline before checks", Input{Status: &channel.Status{State: channel.StateOffline, CheckNowReady: true, FailingChecks: failing}}, signedIn(true, problem("Offline")), IconWarning},
+		{"paused before checks", Input{Status: &channel.Status{State: channel.StatePaused, CheckNowReady: true, FailingChecks: failing}}, signedIn(true, problem("Paused")), IconWarning},
+		{"signing out", Input{Status: &channel.Status{State: channel.StateSigningOut, FailingChecks: failing}}, bare, IconPlain},
 	}
 	for _, c := range cases {
 		c.in.AppOrigin = app
-		items := Items(c.in)
 		var got []line
-		for _, item := range items {
+		for _, item := range Items(c.in) {
 			if item.Shown {
-				got = append(got, line{item.ID, item.Title})
+				got = append(got, line{item.ID, item.Title, item.Clickable})
 			}
 		}
 		if !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: menu %v, want %v", c.name, got, c.want)
 		}
-		want := IconPlain
-		if c.want[0].id == Problem {
-			want = IconWarning
-		}
-		if icon := IconOf(items); icon != want {
-			t.Errorf("%s: icon %v, want %v", c.name, icon, want)
+		if icon := IconOf(c.in); icon != c.icon {
+			t.Errorf("%s: icon %v, want %v", c.name, icon, c.icon)
 		}
 	}
 }
@@ -153,28 +153,27 @@ func TestShortTitles(t *testing.T) {
 	}
 }
 
-// The problem line, My devices and Update available open My devices of the organization, or the web
-// app before the first sign-in.
+// My devices and Update available open My devices of the organization, or the web app before the
+// first sign-in. The problem line opens nothing.
 func TestLinks(t *testing.T) {
 	status := &channel.Status{State: channel.StateOffline, UpdateAvailable: true, OrganizationID: orgID}
 	items := shown(Items(Input{Status: status, AppOrigin: app}))
-	for _, id := range []ItemID{Problem, MyDevices, Update} {
+	for _, id := range []ItemID{MyDevices, Update} {
 		if items[id].URL != devices {
 			t.Errorf("%s opens %q", id, items[id].URL)
 		}
 	}
-	for _, id := range []ItemID{CheckNow, SignOut, Quit} {
+	for _, id := range []ItemID{Problem, CheckNow, SignOut, Quit} {
 		if items[id].URL != "" {
 			t.Errorf("%s opens %q", id, items[id].URL)
 		}
 	}
-	items = shown(Items(Input{Status: &channel.Status{State: channel.StateNeedsSignIn}, AppOrigin: app}))
-	if items[Problem].URL != app || items[MyDevices].URL != app {
-		t.Errorf("links before the sign-in %+v", items)
-	}
-	items = shown(Items(Input{Stopped: true, AppOrigin: app}))
-	if items[Problem].URL != app || items[MyDevices].URL != app {
-		t.Errorf("links of a stopped service %+v", items)
+	for _, in := range []Input{{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true}, {Stopped: true}} {
+		in.AppOrigin = app
+		items = shown(Items(in))
+		if items[Problem].URL != "" || items[MyDevices].URL != app {
+			t.Errorf("links of %+v: %+v", in, items)
+		}
 	}
 }
 

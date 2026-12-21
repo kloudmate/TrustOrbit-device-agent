@@ -17,7 +17,8 @@ import (
 type ItemID string
 
 const (
-	// Problem is the one line that names what needs the person, shown only then.
+	// Problem is the one line that names what needs the person, shown only then. It is a status, not
+	// clickable: the items below it fix it.
 	Problem   ItemID = "problem"
 	CheckNow  ItemID = "checkNow"
 	MyDevices ItemID = "myDevices"
@@ -40,6 +41,8 @@ type Item struct {
 	Title string
 	// Shown is false for an item that this status leaves out.
 	Shown bool
+	// Clickable is false for a status line, and for Check now while the service would not take it.
+	Clickable bool
 	// URL is the address that a click opens, or empty.
 	URL string
 }
@@ -58,33 +61,35 @@ type Input struct {
 
 // Items gives each item of the menu, in Order.
 func Items(in Input) []Item {
-	signIn, signedIn, update := false, false, false
+	signIn, signedIn, update, ready := false, false, false, false
 	devices := in.AppOrigin
 	if s := in.Status; s != nil {
 		signIn = s.State == channel.StateNeedsSignIn
-		signedIn = !signIn && s.State != channel.StateSigningOut
+		signedIn = isSignedIn(s)
 		update = s.UpdateAvailable
+		ready = s.CheckNowReady
 		if s.OrganizationID != "" {
 			devices = in.AppOrigin + "/o/" + url.PathEscape(s.OrganizationID) + "/devices/own"
 		}
 	}
 	problem := problemOf(in, signedIn)
 	return []Item{
-		{ID: Problem, Title: problem, Shown: problem != "", URL: devices},
-		{ID: CheckNow, Title: "Check now", Shown: signedIn},
-		{ID: MyDevices, Title: "My devices", Shown: true, URL: devices},
-		{ID: Update, Title: "Update available", Shown: update, URL: devices},
+		{ID: Problem, Title: problem, Shown: problem != ""},
+		{ID: CheckNow, Title: "Check now", Shown: signedIn, Clickable: ready},
+		{ID: MyDevices, Title: "My devices", Shown: true, Clickable: true, URL: devices},
+		{ID: Update, Title: "Update available", Shown: update, Clickable: true, URL: devices},
 		{ID: Separator, Shown: true},
-		{ID: SignIn, Title: "Sign in", Shown: signIn},
-		{ID: SignOut, Title: "Sign out", Shown: signedIn},
-		{ID: Quit, Title: "Quit", Shown: true},
+		{ID: SignIn, Title: "Sign in", Shown: signIn, Clickable: true},
+		{ID: SignOut, Title: "Sign out", Shown: signedIn, Clickable: true},
+		{ID: Quit, Title: "Quit", Shown: true, Clickable: true},
 	}
 }
 
 // problemOf names the first of these that holds: the service does not answer, the sign-in is
-// blocked, a sign-in is needed, the clock is off, the region cannot be reached, the organization
-// paused the device, or checks fail. It gives "" when nothing needs the person, also when the
-// service refused this user part, as in a session that is not at the console.
+// blocked, the clock is off, the region cannot be reached, the organization paused the device, or
+// checks fail. It gives "" when nothing needs the person, also when the service refused this user
+// part, as in a session that is not at the console, and during a wait that the region asked for,
+// which the person cannot change. A needed sign-in has no line, as the Sign in item says it.
 func problemOf(in Input, signedIn bool) string {
 	s := in.Status
 	switch {
@@ -95,7 +100,7 @@ func problemOf(in Input, signedIn bool) string {
 	case s.State == channel.StateNeedsSignIn && in.Blocked:
 		return "Sign-in blocked"
 	case s.State == channel.StateNeedsSignIn:
-		return "Sign in needed"
+		return ""
 	case s.State == channel.StateClock:
 		return "Fix clock"
 	case s.State == channel.StateOffline:
@@ -110,14 +115,18 @@ func problemOf(in Input, signedIn bool) string {
 	return ""
 }
 
-// IconOf gives the icon of the menu for its items: the warning icon whenever the problem line shows.
-func IconOf(items []Item) Icon {
-	for _, item := range items {
-		if item.ID == Problem && item.Shown {
-			return IconWarning
-		}
+// IconOf gives the icon of the menu: the warning icon whenever the problem line shows, and while
+// the device needs a sign-in, as it does not report then.
+func IconOf(in Input) Icon {
+	if problemOf(in, in.Status != nil && isSignedIn(in.Status)) != "" || (in.Status != nil && in.Status.State == channel.StateNeedsSignIn) {
+		return IconWarning
 	}
 	return IconPlain
+}
+
+// isSignedIn tells whether a person signed the device in and has not asked to sign it out.
+func isSignedIn(s *channel.Status) bool {
+	return s.State != channel.StateNeedsSignIn && s.State != channel.StateSigningOut
 }
 
 // CheckName cuts the name of a check to MaxCheckName characters.
