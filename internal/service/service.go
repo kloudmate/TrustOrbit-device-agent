@@ -418,8 +418,6 @@ func (s *Service) Sign(req channel.SignRequest) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(s.Identity.PrivateKey, []byte(text))), nil
 }
 
-var latestVersionPattern = regexp.MustCompile(`^$|^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
-
 // StoreToken keeps the device token of a new enrollment with the local account of the peer, and
 // reports at once.
 func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error {
@@ -530,7 +528,7 @@ func tokenRefusal(peer channel.Peer, req channel.TokenRequest, regions []region.
 		return target, "ids"
 	case !textWithin(req.DeviceName, MaxNameLength) || !textWithin(req.OrganizationName, 200):
 		return target, "names"
-	case !latestVersionPattern.MatchString(req.LatestVersion):
+	case req.LatestVersion != "" && !report.ValidVersion(req.LatestVersion):
 		return target, "latest_version"
 	case peer.Account == "":
 		return target, "peer_account"
