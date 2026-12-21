@@ -285,7 +285,8 @@ func (l *lockedLog) count(s string) int {
 }
 
 // A tray of an account that is not at the console asks each minute. Its refusal logs once, at
-// information level, and again only for another process or another cause.
+// information level, and again only for another process or another cause. A refusal of the path
+// logs a warning, once.
 func TestRejectedPeerThatRetriesLogsOnce(t *testing.T) {
 	log := &lockedLog{}
 	ln := newFakeListener()
@@ -326,18 +327,22 @@ func TestRejectedPeerThatRetriesLogsOnce(t *testing.T) {
 	moved.Path = "/elsewhere"
 	exchange(t, ln.dial(moved), `{"kind":"status"}`)
 	exchange(t, ln.dial(moved), `{"kind":"status"}`)
-	if got := rejectedLines(); got != 3 {
-		t.Errorf("a change of cause logged %d lines in all, want 3", got)
+	warnings := func() int { return log.count(`level=WARN msg="channel peer rejected"`) }
+	if got := warnings(); got != 1 {
+		t.Errorf("a refusal of the path logged %d warnings, want 1", got)
 	}
 	admittedLater := other
 	admittedLater.ConsoleAccount = other.Account
 	exchange(t, ln.dial(admittedLater), `{"kind":"status"}`)
 	exchange(t, ln.dial(moved), `{"kind":"status"}`)
-	if got := rejectedLines(); got != 4 {
-		t.Errorf("a refusal after an admit logged %d lines in all, want 4", got)
+	if got := warnings(); got != 2 {
+		t.Errorf("a refusal after an admit logged %d warnings in all, want 2", got)
 	}
-	if got := log.count("level=WARN"); got != 0 {
-		t.Errorf("a refusal logged %d warnings", got)
+	if got := rejectedLines(); got != 2 {
+		t.Errorf("the console refusals logged %d information lines, want 2", got)
+	}
+	if got := log.count("level="); got != 4 {
+		t.Errorf("the refusals logged %d lines, want 4:\n%s", got, log)
 	}
 }
 

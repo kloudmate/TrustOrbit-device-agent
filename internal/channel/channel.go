@@ -143,6 +143,15 @@ type Rules struct {
 	UserPartPath string
 }
 
+// The refusals of the console rule. They are expected while a second account is signed in, so they
+// log at information level. Each other refusal is a binary at the channel that is not the installed
+// user part, and logs a warning.
+var (
+	errNobodyAtConsole   = errors.New("nobody is signed in at the console")
+	errNotConsoleUser    = errors.New("the peer account is not the console account")
+	errNotConsoleSession = errors.New("the peer session is not the console session")
+)
+
 // Admit lets a peer talk to the service. Each check holds together: the signature proves the code,
 // the path pins the install, and the console checks keep background, remote and run-as sessions
 // out. So only the person at the console signs a device in.
@@ -157,11 +166,11 @@ func Admit(p Peer, r Rules) error {
 	case p.Path != r.UserPartPath:
 		return errors.New("the peer is not the installed user part")
 	case p.ConsoleAccount == "":
-		return errors.New("nobody is signed in at the console")
+		return errNobodyAtConsole
 	case p.Account != p.ConsoleAccount:
-		return errors.New("the peer account is not the console account")
+		return errNotConsoleUser
 	case p.Session != p.ConsoleSession:
-		return errors.New("the peer session is not the console session")
+		return errNotConsoleSession
 	}
 	return nil
 }
@@ -267,7 +276,11 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput, rejected *rejectio
 	}
 	if err := Admit(peer, in.Rules); err != nil {
 		if rejected.first(peer, err.Error()) {
-			in.Logger.Info("channel peer rejected", "cause", err.Error())
+			level := slog.LevelWarn
+			if errors.Is(err, errNobodyAtConsole) || errors.Is(err, errNotConsoleUser) || errors.Is(err, errNotConsoleSession) {
+				level = slog.LevelInfo
+			}
+			in.Logger.Log(context.Background(), level, "channel peer rejected", "cause", err.Error())
 		}
 		return Answer{Error: ErrorPeerRejected}
 	}
