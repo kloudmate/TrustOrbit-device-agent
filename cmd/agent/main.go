@@ -5,13 +5,9 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
-	"image"
-	"image/color"
-	"image/png"
 	"log/slog"
 	"net/url"
 	"os"
@@ -36,6 +32,14 @@ const (
 	pageTouchWait = 60 * time.Second
 )
 
+// refreshGaps are the waits between the reads of the status that follow a Check now, a sign-in or
+// a sign-out, so the menu shows the answer of the region within seconds, not at the next poll.
+var refreshGaps = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second}
+
+// checkingShown is how long Check now reads Checking… after a click. The status read at 7 s, after
+// the report, ends it.
+const checkingShown = 5 * time.Second
+
 func main() {
 	logger := slog.New(logs.New(logs.UserPart))
 	regions := region.BuiltIn()
@@ -43,7 +47,13 @@ func main() {
 		logger.Error("user part stopped", "cause", "no_region")
 		os.Exit(1)
 	}
-	a := &agent{logger: logger, region: regions[0], calls: region.NewClient(), items: map[menu.ItemID]*systray.MenuItem{}}
+	a := &agent{
+		logger:  logger,
+		region:  regions[0],
+		calls:   region.NewClient(),
+		items:   map[menu.ItemID]*systray.MenuItem{},
+		refresh: make(chan struct{}, 1),
+	}
 	systray.Run(a.ready, func() {})
 }
 
@@ -53,8 +63,14 @@ type agent struct {
 	region region.Region
 	calls  *region.Client
 	items  map[menu.ItemID]*systray.MenuItem
+	// refresh asks the poll loop to read the status now and again over the next seconds.
+	refresh chan struct{}
 
 	lock lockSender
+
+	// paint keeps one refresh of the menu and its icon at a time.
+	paint sync.Mutex
+	icon  menu.Icon
 
 	mu     sync.Mutex
 	status *channel.Status
@@ -63,27 +79,60 @@ type agent struct {
 	// starting holds the slot of the page while one starts, so two clicks start one page.
 	starting bool
 	blocked  bool
+	// stopped says that the last status poll got no answer of the service.
+	stopped bool
+	// checkingUntil is when Check now stops reading Checking… after a click.
+	checkingUntil time.Time
 	// offered says that this login session already opened the page by itself.
 	offered bool
 }
 
 func (a *agent) ready() {
-	setIcon(trayIcon())
+	a.icon = menu.IconPlain
+	setIcon(a.icon.PNG())
 	systray.SetTooltip("TrustOrbit Agent")
 	for _, id := range menu.Order {
+		if id == menu.Separator {
+			systray.AddSeparator()
+			continue
+		}
 		item := systray.AddMenuItem("", "")
 		a.items[id] = item
 		go a.follow(id, item)
 	}
-	ctx := context.Background()
-	go func() {
-		ticker := time.NewTicker(statusPoll)
-		defer ticker.Stop()
-		for {
-			a.poll(ctx)
-			<-ticker.C
+	go a.pollLoop(context.Background())
+}
+
+// pollLoop reads the status at once, each minute, and at each gap of refreshGaps after a refresh
+// request.
+func (a *agent) pollLoop(ctx context.Context) {
+	ticker := time.NewTicker(statusPoll)
+	defer ticker.Stop()
+	var soon <-chan time.Time
+	var gaps []time.Duration
+	for {
+		a.poll(ctx)
+		select {
+		case <-ticker.C:
+			continue
+		case <-a.refresh:
+			gaps = refreshGaps
+		case <-soon:
 		}
-	}()
+		soon = nil
+		if len(gaps) > 0 {
+			soon = time.After(gaps[0])
+			gaps = gaps[1:]
+		}
+	}
+}
+
+// refreshSoon asks the poll loop to read the status now and over the next seconds.
+func (a *agent) refreshSoon() {
+	select {
+	case a.refresh <- struct{}{}:
+	default:
+	}
 }
 
 // follow opens what a click on the item asks for.
@@ -94,7 +143,10 @@ func (a *agent) follow(id menu.ItemID, item *systray.MenuItem) {
 			a.openSignIn(context.Background())
 			continue
 		case menu.SignOut:
-			a.signOut(context.Background())
+			a.signOut()
+			continue
+		case menu.CheckNow:
+			a.checkNow(context.Background())
 			continue
 		case menu.Quit:
 			// The menu goes until the next login. The service keeps reading and reporting.
@@ -114,6 +166,7 @@ func (a *agent) follow(id menu.ItemID, item *systray.MenuItem) {
 func (a *agent) poll(ctx context.Context) {
 	status, err := service{}.Status()
 	a.mu.Lock()
+	a.stopped = err != nil && !channel.Rejected(err)
 	if err != nil {
 		a.status = nil
 		a.logger.Warn("service status not read", "cause", "channel")
@@ -143,15 +196,35 @@ func (a *agent) poll(ctx context.Context) {
 	a.refreshMenu()
 }
 
-func (a *agent) menuItems() []menu.Item {
+func (a *agent) menuInput() menu.Input {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return menu.Items(menu.Input{Status: a.status, Blocked: a.blocked, AppOrigin: a.region.AppOrigin, Zone: time.Local})
+	return menu.Input{
+		Status:    a.status,
+		Stopped:   a.stopped,
+		Blocked:   a.blocked,
+		Checking:  time.Now().Before(a.checkingUntil),
+		AppOrigin: a.region.AppOrigin,
+	}
+}
+
+func (a *agent) menuItems() []menu.Item {
+	return menu.Items(a.menuInput())
 }
 
 func (a *agent) refreshMenu() {
-	for _, it := range a.menuItems() {
-		item := a.items[it.ID]
+	a.paint.Lock()
+	defer a.paint.Unlock()
+	in := a.menuInput()
+	if icon := menu.IconOf(in); icon != a.icon {
+		a.icon = icon
+		setIcon(icon.PNG())
+	}
+	for _, it := range menu.Items(in) {
+		item, ok := a.items[it.ID]
+		if !ok {
+			continue
+		}
 		item.SetTitle(it.Title)
 		if it.Clickable {
 			item.Enable()
@@ -250,12 +323,12 @@ func (a *agent) watch(ctx context.Context, page *signin.Page) {
 		a.page, a.blocked = nil, false
 	}
 	a.mu.Unlock()
-	a.poll(ctx)
+	a.refreshSoon()
 }
 
 // signOut asks the service to sign the device out, once the person confirmed it. The service tells
 // the region and keeps the token until the region confirms.
-func (a *agent) signOut(ctx context.Context) {
+func (a *agent) signOut() {
 	if !confirmSignOut() {
 		return
 	}
@@ -267,7 +340,24 @@ func (a *agent) signOut(ctx context.Context) {
 		a.offered = true
 		a.mu.Unlock()
 	}
-	a.poll(ctx)
+	a.refreshSoon()
+}
+
+// checkNow asks the service to read the device and report at once, with the screen lock of this
+// session read now, so the report holds a change the person just made. The service keeps its own
+// bounds and ignores a click past them.
+func (a *agent) checkNow(ctx context.Context) {
+	a.mu.Lock()
+	a.checkingUntil = time.Now().Add(checkingShown)
+	a.mu.Unlock()
+	a.refreshMenu()
+	lock := readSessionLock(ctx)
+	if err := (service{}).CheckNow(lock); err != nil {
+		a.logger.Warn("check now not asked", "cause", "channel")
+	} else if lock != nil {
+		a.lock.kept(lock)
+	}
+	a.refreshSoon()
 }
 
 // sendSessionLock hands the screen lock of this session to the service when it changed.
@@ -328,7 +418,10 @@ func (s service) Sign(req channel.SignRequest) (string, error) {
 	return answer.Signature, nil
 }
 
+// StoreToken hands the token to the service with the screen lock of this session, so the first
+// report holds it and no second report follows for the lock alone.
 func (s service) StoreToken(req channel.TokenRequest) error {
+	req.SessionLock = readSessionLock(context.Background())
 	answer, err := s.exchange(channel.Request{Kind: channel.KindToken, Token: &req})
 	if err != nil {
 		return err
@@ -361,26 +454,15 @@ func (s service) SignOut() error {
 	return nil
 }
 
-// trayIcon draws the icon of the menu: a ring with a dot, black on clear, at twice the size of the
-// menu bar for sharp screens.
-func trayIcon() []byte {
-	const size = 44
-	img := image.NewNRGBA(image.Rect(0, 0, size, size))
-	center := float64(size-1) / 2
-	for y := range size {
-		for x := range size {
-			dx, dy := float64(x)-center, float64(y)-center
-			d := dx*dx + dy*dy
-			if (d >= 14*14 && d <= 19*19) || d <= 5*5 {
-				img.Set(x, y, color.NRGBA{A: 255})
-			}
-		}
+func (s service) CheckNow(lock *read.SessionLock) error {
+	answer, err := s.exchange(channel.Request{Kind: channel.KindCheckNow, SessionLock: lock})
+	if err != nil {
+		return err
 	}
-	var out bytes.Buffer
-	if err := png.Encode(&out, img); err != nil {
-		panic("menu icon not drawn: " + err.Error())
+	if !answer.Checking {
+		return errors.New("the service did not take the Check now")
 	}
-	return out.Bytes()
+	return nil
 }
 
 // webAddress gives the address again in its parsed form, or an error unless it is an absolute http

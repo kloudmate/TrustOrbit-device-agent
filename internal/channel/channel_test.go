@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -132,7 +134,13 @@ type fakeHandler struct {
 	locks  []keptLock
 	// signOuts are the accounts of the peers that asked to sign out.
 	signOuts []string
-	block    chan struct{}
+	// checks are the accounts of the peers that asked for a Check now.
+	checks []string
+	// checkLocks are the session locks that came with each Check now.
+	checkLocks []*read.SessionLock
+	// refuseCheck makes the handler refuse each Check now.
+	refuseCheck bool
+	block       chan struct{}
 }
 
 type keptLock struct {
@@ -174,6 +182,17 @@ func (h *fakeHandler) SignOut(peer Peer) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.signOuts = append(h.signOuts, peer.Account)
+	return nil
+}
+
+func (h *fakeHandler) CheckNow(peer Peer, lock *read.SessionLock) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.checks = append(h.checks, peer.Account)
+	h.checkLocks = append(h.checkLocks, lock)
+	if h.refuseCheck {
+		return errors.New("refused")
+	}
 	return nil
 }
 
@@ -377,5 +396,68 @@ func TestSignOutCarriesThePeerAccount(t *testing.T) {
 	}
 	if len(handler.signOuts) != 1 || handler.signOuts[0] != admitted.Account {
 		t.Errorf("sign-outs %v", handler.signOuts)
+	}
+}
+
+// Only a refusal of the peer counts as rejected. A failed dial or exchange, or another refusal,
+// means the service did not answer.
+func TestRejected(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{&Refusal{Code: ErrorPeerRejected}, true},
+		{fmt.Errorf("status: %w", &Refusal{Code: ErrorPeerRejected}), true},
+		{&Refusal{Code: ErrorBadRequest}, false},
+		{&Refusal{Code: ErrorFailed}, false},
+		{errors.New("dial: no such file or directory"), false},
+		{os.ErrDeadlineExceeded, false},
+		{nil, false},
+	}
+	for _, c := range cases {
+		if got := Rejected(c.err); got != c.want {
+			t.Errorf("Rejected(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+// A Check now reaches the handler with the account of the admitted peer, so the service can refuse
+// anyone but the person who signed the device in. A peer of another account, or of another session,
+// reaches no handler, and a Check now with a body is refused.
+func TestCheckNowCarriesThePeerAccount(t *testing.T) {
+	handler := &fakeHandler{}
+	ln := startServer(t, handler)
+	if answer, raw := exchange(t, ln.dial(admitted), `{"kind":"checkNow"}`); !answer.Checking || answer.Error != "" {
+		t.Fatalf("answer %s", raw)
+	}
+	other := admitted
+	other.Account = "502"
+	remote := admitted
+	remote.Session = 3
+	for _, peer := range []Peer{other, remote} {
+		if answer, _ := exchange(t, ln.dial(peer), `{"kind":"checkNow"}`); answer.Error != ErrorPeerRejected || answer.Checking {
+			t.Errorf("peer %+v got %+v", peer, answer)
+		}
+	}
+	for _, line := range []string{
+		`{"kind":"checkNow","token":{"deviceToken":"x"}}`,
+		`{"kind":"checkNow","force":true}`,
+	} {
+		if answer, _ := exchange(t, ln.dial(admitted), line); answer.Error != ErrorBadRequest || answer.Checking {
+			t.Errorf("%s got %+v", line, answer)
+		}
+	}
+	if answer, raw := exchange(t, ln.dial(admitted), `{"kind":"checkNow","sessionLock":{"askForPassword":true}}`); !answer.Checking {
+		t.Fatalf("a Check now with a session lock got %s", raw)
+	}
+	if len(handler.checks) != 2 || handler.checks[0] != admitted.Account || handler.checkLocks[0] != nil ||
+		handler.checkLocks[1] == nil || handler.checkLocks[1].AskForPassword == nil || !*handler.checkLocks[1].AskForPassword {
+		t.Errorf("checks %v, locks %v", handler.checks, handler.checkLocks)
+	}
+	handler.mu.Lock()
+	handler.refuseCheck = true
+	handler.mu.Unlock()
+	if answer, _ := exchange(t, ln.dial(admitted), `{"kind":"checkNow"}`); answer.Error != ErrorBadRequest || answer.Checking {
+		t.Errorf("a refused Check now got %+v", answer)
 	}
 }
