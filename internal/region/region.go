@@ -337,10 +337,10 @@ func Unauthenticated(err error) bool {
 	return errors.As(err, &r) && r.Status == http.StatusUnauthorized
 }
 
-// Paused tells whether the organization of the device is read-only or closed. The token stays.
+// Paused tells whether the organization of the device is read-only. The token stays.
 func Paused(err error) bool {
 	var r *Refusal
-	return errors.As(err, &r) && (r.Status == http.StatusForbidden || r.Status == http.StatusNotFound)
+	return errors.As(err, &r) && r.Status == http.StatusForbidden
 }
 
 // Gone tells whether the region no longer knows the device or its organization.

@@ -329,6 +329,36 @@ func TestRevokedTokenIsDropped(t *testing.T) {
 	}
 }
 
+// When the region no longer knows the device or its organization, as after a reset of the region,
+// the agent drops the enrollment and asks the person to sign in again, as after a revoke. The log
+// names the cause and no organization or device.
+func TestGoneEnrollmentIsDropped(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	var lines strings.Builder
+	w.service.Logger = slog.New(slog.NewTextHandler(&lines, nil))
+	w.region.answer(404, `{"error":{"code":"not_found","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	status := w.service.Status()
+	if status.State != channel.StateNeedsSignIn || status.OrganizationID != "" {
+		t.Errorf("status %+v after a 404", status)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved != nil {
+		t.Error("the gone enrollment stayed in the store")
+	}
+	if _, cause := w.service.nextWake(); cause != wakeTick {
+		t.Errorf("next wake %v after a 404, want the tick", cause)
+	}
+	if !strings.Contains(lines.String(), "cause=not_found") || strings.Contains(lines.String(), orgID) || strings.Contains(lines.String(), deviceID) {
+		t.Errorf("log %q", lines.String())
+	}
+	w.now = w.now.Add(25 * time.Hour)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 1 {
+		t.Errorf("%d reports after the 404, want none after the first", w.region.count())
+	}
+}
+
 func TestOtherRefusalsKeepTheToken(t *testing.T) {
 	cases := []struct {
 		status int
@@ -338,10 +368,10 @@ func TestOtherRefusalsKeepTheToken(t *testing.T) {
 		retry  bool
 	}{
 		{403, `{"error":{"code":"denied","requestId":"r"}}`, nil, channel.StatePaused, false},
-		{404, `{"error":{"code":"not_found","requestId":"r"}}`, nil, channel.StatePaused, false},
 		{409, `{"error":{"code":"refused","requestId":"r","reason":"clock"}}`, nil, channel.StateClock, false},
 		{429, `{"error":{"code":"too_many_reports","requestId":"r"}}`, map[string]string{"Retry-After": "300"}, channel.StateReporting, true},
 		{500, `{"error":{"code":"internal","requestId":"r"}}`, nil, channel.StateOffline, true},
+		{503, `{"error":{"code":"unavailable","requestId":"r"}}`, nil, channel.StateOffline, true},
 		{400, `{"error":{"code":"invalid_input","requestId":"r"}}`, nil, channel.StateOffline, true},
 	}
 	for _, c := range cases {

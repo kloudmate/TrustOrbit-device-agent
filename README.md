@@ -32,7 +32,7 @@ The agent has two parts:
 
 A person signs in inside the agent, with single sign-on or an email code. The user part hands the device token to the service over a local channel: a Unix socket on macOS, a named pipe on Windows. Each end checks the other before it trusts it. The service keeps the token in the System keychain on macOS and with DPAPI on Windows.
 
-Only the person at the console can sign in a device. On Windows, a Remote Desktop session cannot sign one in. Its token ends when the device moves to another person, when an Owner or Admin revokes it, when the person leaves the organization, or when the person signs out.
+Only the person at the console can sign in a device. On Windows, a Remote Desktop session cannot sign one in. Its token ends when the device moves to another person, when an Owner or Admin revokes it, when the person leaves the organization, or when the person signs out. It also ends when TrustOrbit no longer knows the device or its organization: the menu then shows Sign in.
 
 ## The menu
 
