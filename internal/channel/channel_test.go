@@ -280,6 +280,91 @@ func TestRejectedPeerReachesNoHandler(t *testing.T) {
 	}
 }
 
+type lockedLog struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *lockedLog) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(b)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+func (l *lockedLog) count(s string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Count(l.text.String(), s)
+}
+
+// A tray of an account that is not at the console asks each minute. Its refusal logs once, at
+// information level, and again only for another process or another cause. A refusal of the path
+// logs a warning, once.
+func TestRejectedPeerThatRetriesLogsOnce(t *testing.T) {
+	log := &lockedLog{}
+	ln := newFakeListener()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ServeInput{
+			Listener: ln,
+			Rules:    Rules{UserPartPath: "/user/part"},
+			Handler:  &fakeHandler{},
+			Logger:   slog.New(slog.NewTextHandler(log, nil)),
+		})
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+	other := admitted
+	other.Account, other.Process = "502", 7
+	rejectedLines := func() int { return log.count(`level=INFO msg="channel peer rejected"`) }
+	for range 3 {
+		if answer, _ := exchange(t, ln.dial(other), `{"kind":"status"}`); answer.Error != ErrorPeerRejected {
+			t.Fatalf("answer to a rejected peer: %+v", answer)
+		}
+	}
+	if got := rejectedLines(); got != 1 {
+		t.Fatalf("three refusals of one tray logged %d lines:\n%s", got, log)
+	}
+	restarted := other
+	restarted.Process = 8
+	exchange(t, ln.dial(restarted), `{"kind":"status"}`)
+	if got := rejectedLines(); got != 2 {
+		t.Errorf("a new tray process logged %d lines in all, want 2", got)
+	}
+	moved := other
+	moved.Path = "/elsewhere"
+	exchange(t, ln.dial(moved), `{"kind":"status"}`)
+	exchange(t, ln.dial(moved), `{"kind":"status"}`)
+	warnings := func() int { return log.count(`level=WARN msg="channel peer rejected"`) }
+	if got := warnings(); got != 1 {
+		t.Errorf("a refusal of the path logged %d warnings, want 1", got)
+	}
+	admittedLater := other
+	admittedLater.ConsoleAccount = other.Account
+	exchange(t, ln.dial(admittedLater), `{"kind":"status"}`)
+	exchange(t, ln.dial(moved), `{"kind":"status"}`)
+	if got := warnings(); got != 2 {
+		t.Errorf("a refusal after an admit logged %d warnings in all, want 2", got)
+	}
+	if got := rejectedLines(); got != 2 {
+		t.Errorf("the console refusals logged %d information lines, want 2", got)
+	}
+	if got := log.count("level="); got != 4 {
+		t.Errorf("the refusals logged %d lines, want 4:\n%s", got, log)
+	}
+}
+
 func TestBadRequests(t *testing.T) {
 	ln := startServer(t, &fakeHandler{})
 	for _, line := range []string{
