@@ -47,8 +47,8 @@ type Region interface {
 	Providers(ctx context.Context, r region.Region) ([]string, error)
 	StartSSO(ctx context.Context, in region.SSOStart) (string, error)
 	TradeCode(ctx context.Context, in region.CodeTrade) (region.SignIn, error)
-	RequestCode(ctx context.Context, r region.Region, email string) error
-	VerifyCode(ctx context.Context, r region.Region, email, code string) (region.SignIn, error)
+	RequestCode(ctx context.Context, r region.Region, email string) (string, error)
+	VerifyCode(ctx context.Context, in region.CodeTry) (region.SignIn, error)
 	Enroll(ctx context.Context, in region.EnrollInput) (region.Enrollment, error)
 }
 
@@ -97,9 +97,11 @@ type Page struct {
 	message   string
 	providers []string
 	email     string
-	name      string
-	flow      *ssoFlow
-	session   *region.SignIn
+	// nonce is the nonce of the open code request. It lives only in memory, with the page.
+	nonce   string
+	name    string
+	flow    *ssoFlow
+	session *region.SignIn
 }
 
 // ssoFlow binds the code of the region to this page: the state comes back with the code, and the
@@ -342,12 +344,13 @@ func (p *Page) requestCode(ctx context.Context, email string) {
 		p.fail("error.invalid_input")
 		return
 	}
-	if err := p.in.Calls.RequestCode(ctx, p.in.Region, email); err != nil {
+	nonce, err := p.in.Calls.RequestCode(ctx, p.in.Region, email)
+	if err != nil {
 		p.refused(err)
 		return
 	}
 	p.mu.Lock()
-	p.step, p.email, p.message = stepCode, email, ""
+	p.step, p.email, p.nonce, p.message = stepCode, email, nonce, ""
 	p.mu.Unlock()
 }
 
@@ -356,13 +359,13 @@ var codePattern = regexp.MustCompile(`^[0-9]{6}$`)
 func (p *Page) verifyCode(ctx context.Context, code string) {
 	code = strings.TrimSpace(code)
 	p.mu.Lock()
-	email, ready := p.email, p.step == stepCode
+	email, nonce, ready := p.email, p.nonce, p.step == stepCode
 	p.mu.Unlock()
 	if !ready || !codePattern.MatchString(code) {
 		p.fail("error.invalid_input")
 		return
 	}
-	in, err := p.in.Calls.VerifyCode(ctx, p.in.Region, email, code)
+	in, err := p.in.Calls.VerifyCode(ctx, region.CodeTry{Region: p.in.Region, Email: email, Code: code, Nonce: nonce})
 	if err != nil {
 		p.refused(err)
 		return

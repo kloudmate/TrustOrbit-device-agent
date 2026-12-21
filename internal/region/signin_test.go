@@ -11,6 +11,9 @@ import (
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 )
 
+// nonce is a code nonce of the region: 32 random bytes in base64url.
+const nonce = "bm9uY2Ugb2YgdGhlIGNvZGUgcmVxdWVzdCBvZiB0aGU"
+
 const signInAnswer = `{"sessionToken":"session-token","expiresAt":"2026-12-16T10:10:00.000Z","organization":{"id":"` + orgID + `","name":"Example"},"person":{"name":"Anna","email":"anna@example.test"}}`
 
 type signInCall struct {
@@ -52,7 +55,7 @@ func TestSignInCalls(t *testing.T) {
 		"/sign-in/providers":                          {200, `{"providers":["google","microsoft","Bad One"]}`},
 		"/agent/sign-in/sso":                          {200, `{"authorizationUrl":"https://accounts.example.test/auth?x=1"}`},
 		"/agent/sign-in/token":                        {200, signInAnswer},
-		"/agent/sign-in/code":                         {202, `{"nextCodeAt":"2026-12-16T10:01:00.000Z"}`},
+		"/agent/sign-in/code":                         {202, `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce + `"}`},
 		"/agent/sign-in/code/verify":                  {200, signInAnswer},
 		"/organizations/" + orgID + "/devices/enroll": {200, `{"deviceId":"` + deviceID + `","organizationId":"` + orgID + `","deviceToken":"` + token + `","intervalHours":24,"latestVersion":"0.2.0"}`},
 	})
@@ -68,10 +71,11 @@ func TestSignInCalls(t *testing.T) {
 	if in, err := c.TradeCode(ctx, CodeTrade{Region: r, Code: "code", CodeVerifier: "verifier", Port: 50123}); err != nil || in.SessionToken != "session-token" || in.Organization.ID != orgID || in.Person.Name != "Anna" {
 		t.Errorf("trade %+v %v", in, err)
 	}
-	if err := c.RequestCode(ctx, r, "anna@example.test"); err != nil {
-		t.Errorf("code %v", err)
+	got, err := c.RequestCode(ctx, r, "anna@example.test")
+	if err != nil || got != nonce {
+		t.Errorf("code %q %v", got, err)
 	}
-	if in, err := c.VerifyCode(ctx, r, "anna@example.test", "123456"); err != nil || in.SessionToken != "session-token" {
+	if in, err := c.VerifyCode(ctx, CodeTry{Region: r, Email: "anna@example.test", Code: "123456", Nonce: got}); err != nil || in.SessionToken != "session-token" {
 		t.Errorf("verify %+v %v", in, err)
 	}
 	enrolled, err := c.Enroll(ctx, EnrollInput{Region: r, SessionToken: "session-token", Organization: orgID, HardwareFingerprint: "d", PublicKey: "k", Proof: "p", Name: "Anna's MacBook",
@@ -95,10 +99,37 @@ func TestSignInCalls(t *testing.T) {
 	if sso["codeChallengeMethod"] != "S256" || sso["port"] != float64(50123) || sso["email"] != nil {
 		t.Errorf("sso body %v", sso)
 	}
+	verify := (*calls)[4].body
+	if verify["nonce"] != nonce || verify["code"] != "123456" || len(verify) != 3 {
+		t.Errorf("verify body %v", verify)
+	}
 	enroll := (*calls)[5].body
 	if enroll["move"] != true || enroll["os"].(map[string]any)["edition"] != nil || len(enroll) != 7 ||
 		enroll["hardwareFingerprint"] != "d" {
 		t.Errorf("enroll body %v", enroll)
+	}
+}
+
+// A request with no nonce, or with one off its shape, gives none, and a try with none sends none.
+func TestCodeWithNoNonce(t *testing.T) {
+	c, ctx := NewClient(), context.Background()
+	for name, body := range map[string]string{
+		"no nonce":           `{"nextCodeAt":"2026-12-16T10:01:00.000Z"}`,
+		"a short nonce":      `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce[1:] + `"}`,
+		"a nonce off base64": `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce[1:] + `/"}`,
+	} {
+		r, _ := stubSignIn(t, map[string]answerOf{"/agent/sign-in/code": {202, body}})
+		got, err := c.RequestCode(ctx, r, "anna@example.test")
+		if err != nil || got != "" {
+			t.Errorf("%s gave %q %v", name, got, err)
+		}
+	}
+	r, calls := stubSignIn(t, map[string]answerOf{"/agent/sign-in/code/verify": {200, signInAnswer}})
+	if _, err := c.VerifyCode(ctx, CodeTry{Region: r, Email: "anna@example.test", Code: "123456"}); err != nil {
+		t.Fatal(err)
+	}
+	if body := (*calls)[0].body; len(body) != 2 || body["nonce"] != nil {
+		t.Errorf("verify body %v", body)
 	}
 }
 
@@ -118,7 +149,7 @@ func TestSignInRefusesBadAnswers(t *testing.T) {
 		"an organization off pattern": `{"sessionToken":"s","organization":{"id":"org_1"}}`,
 	} {
 		r, _ := stubSignIn(t, map[string]answerOf{"/agent/sign-in/code/verify": {200, body}})
-		if _, err := c.VerifyCode(ctx, r, "a@example.test", "123456"); err == nil {
+		if _, err := c.VerifyCode(ctx, CodeTry{Region: r, Email: "a@example.test", Code: "123456"}); err == nil {
 			t.Errorf("%s was taken", name)
 		}
 	}
@@ -137,7 +168,7 @@ func TestRefusalCode(t *testing.T) {
 	if _, err := c.Enroll(ctx, EnrollInput{Region: r, Organization: orgID}); RefusalCode(err) != "move_needs_confirmation" {
 		t.Errorf("enroll refusal %v", err)
 	}
-	if _, err := c.VerifyCode(ctx, r, "a@example.test", "1"); RefusalCode(err) != "unauthenticated" {
+	if _, err := c.VerifyCode(ctx, CodeTry{Region: r, Email: "a@example.test", Code: "1"}); RefusalCode(err) != "unauthenticated" {
 		t.Errorf("verify refusal %v", err)
 	}
 }

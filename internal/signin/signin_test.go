@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -41,6 +42,8 @@ type fakeRegion struct {
 	trades    []region.CodeTrade
 	enrolls   []region.EnrollInput
 	enrollErr []error
+	requests  int
+	tries     []region.CodeTry
 }
 
 func (f *fakeRegion) Providers(context.Context, region.Region) ([]string, error) {
@@ -61,10 +64,19 @@ func (f *fakeRegion) TradeCode(_ context.Context, in region.CodeTrade) (region.S
 	return signedIn, nil
 }
 
-func (f *fakeRegion) RequestCode(context.Context, region.Region, string) error { return nil }
+// RequestCode gives a new nonce for each request, as the region does.
+func (f *fakeRegion) RequestCode(context.Context, region.Region, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.requests++
+	return fmt.Sprintf("%043d", f.requests), nil
+}
 
-func (f *fakeRegion) VerifyCode(_ context.Context, _ region.Region, email, code string) (region.SignIn, error) {
-	if email != "anna@example.test" || code != "123456" {
+func (f *fakeRegion) VerifyCode(_ context.Context, in region.CodeTry) (region.SignIn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tries = append(f.tries, in)
+	if in.Email != "anna@example.test" || in.Code != "123456" {
 		return region.SignIn{}, &region.Refusal{Status: 401, Code: "invalid_code"}
 	}
 	return signedIn, nil
@@ -373,6 +385,28 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 	tp.ServeHTTP(afterPost, post)
 	if afterPost.Code != http.StatusGone || len(tp.region.enrolls) != 2 {
 		t.Errorf("a POST after the end answered %d", afterPost.Code)
+	}
+}
+
+// Each try of the code carries the nonce of the newest request, which the page never shows.
+func TestCodeCarriesTheNonceOfItsRequest(t *testing.T) {
+	tp := startPage(t)
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	newest := fmt.Sprintf("%043d", 2)
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	if page := tp.get(t); strings.Contains(page, newest) || strings.Contains(page, fmt.Sprintf("%043d", 1)) {
+		t.Error("the page shows a nonce")
+	}
+	tp.post(t, "verify", url.Values{"code": {"123456"}})
+	tries := tp.region.tries
+	if len(tries) != 2 {
+		t.Fatalf("tries %+v", tries)
+	}
+	for _, try := range tries {
+		if try.Nonce != newest || try.Email != "anna@example.test" {
+			t.Errorf("try %+v", try)
+		}
 	}
 }
 
