@@ -489,7 +489,8 @@ func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) erro
 }
 
 // SignOut keeps the request of the person who signed the device in to sign it out, and wakes the
-// service to send it at once. The token stays until the region confirms the sign-out.
+// service to send it at once, or once the wait that the region asked for has passed. The token
+// stays until the region confirms the sign-out.
 func (s *Service) SignOut(peer channel.Peer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -509,7 +510,9 @@ func (s *Service) SignOut(peer channel.Peer) error {
 		return err
 	}
 	s.enrollment = &kept
-	s.clearRetry()
+	if !s.Now().Before(s.holdUntil) {
+		s.clearRetry()
+	}
 	s.Logger.Info("sign-out asked")
 	select {
 	case s.signOutAsked <- struct{}{}:

@@ -910,3 +910,35 @@ func TestReportsWithNoMenu(t *testing.T) {
 		t.Errorf("calls %v with no menu", got)
 	}
 }
+
+// A sign-out asked within a wait that the region asked for is sent when that wait ends, not before.
+func TestSignOutKeepsTheRetryAfter(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.header = map[string]string{"Retry-After": "1800"}
+	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.now = w.now.Add(5 * time.Minute)
+	if err := w.service.SignOut(console); err != nil {
+		t.Fatal(err)
+	}
+	w.region.answer(200, `{"signedOutAt":"2026-12-15T10:05:00.000Z"}`)
+	w.service.cycle(context.Background(), wakeSignOut)
+	if got := w.region.calls(); !reflect.DeepEqual(got, []string{"reports"}) {
+		t.Fatalf("calls %v inside the wait of a 429", got)
+	}
+	end := w.now.Add(25 * time.Minute)
+	if !w.service.retryAt.Equal(end) || !w.service.holdUntil.Equal(end) {
+		t.Fatalf("the sign-out moved the wait: retry %v, hold %v", w.service.retryAt, w.service.holdUntil)
+	}
+	w.now = end.Add(-time.Second)
+	w.service.cycle(context.Background(), wakeTick)
+	if got := w.region.calls(); !reflect.DeepEqual(got, []string{"reports"}) {
+		t.Fatalf("calls %v at a tick inside the wait", got)
+	}
+	w.now = end
+	w.service.cycle(context.Background(), wakeRetry)
+	if got := w.region.calls(); !reflect.DeepEqual(got, []string{"reports", "sign-out"}) {
+		t.Errorf("calls %v after the wait", got)
+	}
+}
