@@ -36,6 +36,10 @@ const (
 // a sign-out, so the menu shows the answer of the region within seconds, not at the next poll.
 var refreshGaps = []time.Duration{2 * time.Second, 5 * time.Second, 15 * time.Second}
 
+// checkingShown is how long Check now reads Checking… after a click. The status read at 7 s, after
+// the report, ends it.
+const checkingShown = 5 * time.Second
+
 func main() {
 	logger := slog.New(logs.New(logs.UserPart))
 	regions := region.BuiltIn()
@@ -77,6 +81,8 @@ type agent struct {
 	blocked  bool
 	// stopped says that the last status poll got no answer of the service.
 	stopped bool
+	// checkingUntil is when Check now stops reading Checking… after a click.
+	checkingUntil time.Time
 	// offered says that this login session already opened the page by itself.
 	offered bool
 }
@@ -193,7 +199,13 @@ func (a *agent) poll(ctx context.Context) {
 func (a *agent) menuInput() menu.Input {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return menu.Input{Status: a.status, Stopped: a.stopped, Blocked: a.blocked, AppOrigin: a.region.AppOrigin}
+	return menu.Input{
+		Status:    a.status,
+		Stopped:   a.stopped,
+		Blocked:   a.blocked,
+		Checking:  time.Now().Before(a.checkingUntil),
+		AppOrigin: a.region.AppOrigin,
+	}
 }
 
 func (a *agent) menuItems() []menu.Item {
@@ -332,9 +344,13 @@ func (a *agent) signOut() {
 }
 
 // checkNow asks the service to read the device and report at once, with the screen lock of this
-// session read now, so the report holds a change the person just made. The service takes it only
-// while its status says it is ready.
+// session read now, so the report holds a change the person just made. The service keeps its own
+// bounds and ignores a click past them.
 func (a *agent) checkNow(ctx context.Context) {
+	a.mu.Lock()
+	a.checkingUntil = time.Now().Add(checkingShown)
+	a.mu.Unlock()
+	a.refreshMenu()
 	lock := readSessionLock(ctx)
 	if err := (service{}).CheckNow(lock); err != nil {
 		a.logger.Warn("check now not asked", "cause", "channel")

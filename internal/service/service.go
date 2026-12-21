@@ -450,7 +450,6 @@ func (s *Service) Status() channel.Status {
 		status.LatestVersion = e.LatestVersion
 		status.UpdateAvailable = report.Newer(e.LatestVersion, report.AgentVersion)
 		status.FailingChecks = e.FailingChecks
-		status.CheckNowReady = s.checkNowReady() == nil
 		if e.SigningOut {
 			status.State = channel.StateSigningOut
 		}

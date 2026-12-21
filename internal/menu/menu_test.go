@@ -88,12 +88,12 @@ type line struct {
 }
 
 // The menu of each state, top to bottom, and its icon. The problem line is a status that no click
-// takes. Check now is clickable only while the service would take it.
+// takes. Check now is clickable whenever it shows.
 func TestMenuOfEachState(t *testing.T) {
 	failing := []region.FailingCheck{disk, lock}
 	tail := []line{{MyDevices, "My devices", true}, {Separator, "", false}, {SignOut, "Sign out", true}, {Quit, "Quit", true}}
-	signedIn := func(ready bool, top ...line) []line {
-		return append(append(top, line{CheckNow, "Check now", ready}), tail...)
+	signedIn := func(top ...line) []line {
+		return append(append(top, line{CheckNow, "Check now", true}), tail...)
 	}
 	signIn := []line{{MyDevices, "My devices", true}, {Separator, "", false}, {SignIn, "Sign in", true}, {Quit, "Quit", true}}
 	bare := []line{{MyDevices, "My devices", true}, {Separator, "", false}, {Quit, "Quit", true}}
@@ -108,17 +108,18 @@ func TestMenuOfEachState(t *testing.T) {
 		{"service refused this user part", Input{}, bare, IconPlain},
 		{"needs sign-in: no line, as Sign in says it", Input{Status: &channel.Status{State: channel.StateNeedsSignIn, FailingChecks: failing}}, signIn, IconWarning},
 		{"sign-in blocked", Input{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true}, append([]line{problem("Sign-in blocked")}, signIn...), IconWarning},
-		{"reporting, no answer yet", Input{Status: &channel.Status{State: channel.StateReporting, CheckNowReady: true}}, signedIn(true), IconPlain},
-		{"reporting, all pass", Input{Status: &channel.Status{State: channel.StateReporting, CheckNowReady: true, FailingChecks: []region.FailingCheck{}}}, signedIn(true), IconPlain},
-		{"reporting, a blocked page no longer counts", Input{Status: &channel.Status{State: channel.StateReporting, CheckNowReady: true}, Blocked: true}, signedIn(true), IconPlain},
-		{"reporting, Check now not ready, as in a wait of the region", Input{Status: &channel.Status{State: channel.StateReporting}}, signedIn(false), IconPlain},
-		{"one check failing", Input{Status: &channel.Status{State: channel.StateReporting, CheckNowReady: true, FailingChecks: []region.FailingCheck{lock}}},
-			signedIn(true, problem("1 check failing")), IconWarning},
+		{"reporting, no answer yet", Input{Status: &channel.Status{State: channel.StateReporting}}, signedIn(), IconPlain},
+		{"reporting, all pass", Input{Status: &channel.Status{State: channel.StateReporting, FailingChecks: []region.FailingCheck{}}}, signedIn(), IconPlain},
+		{"checking after a click", Input{Status: &channel.Status{State: channel.StateReporting}, Checking: true},
+			[]line{{CheckNow, "Checking…", false}, {MyDevices, "My devices", true}, {Separator, "", false}, {SignOut, "Sign out", true}, {Quit, "Quit", true}}, IconPlain},
+		{"reporting, a blocked page no longer counts", Input{Status: &channel.Status{State: channel.StateReporting}, Blocked: true}, signedIn(), IconPlain},
+		{"one check failing", Input{Status: &channel.Status{State: channel.StateReporting, FailingChecks: []region.FailingCheck{lock}}},
+			signedIn(problem("1 check failing")), IconWarning},
 		{"two checks failing and an update", Input{Status: &channel.Status{State: channel.StateReporting, UpdateAvailable: true, FailingChecks: failing}},
-			[]line{problem("2 checks failing"), {CheckNow, "Check now", false}, {MyDevices, "My devices", true}, {Update, "Update available", true}, {Separator, "", false}, {SignOut, "Sign out", true}, {Quit, "Quit", true}}, IconWarning},
-		{"clock before checks", Input{Status: &channel.Status{State: channel.StateClock, CheckNowReady: true, FailingChecks: failing}}, signedIn(true, problem("Fix clock")), IconWarning},
-		{"offline before checks", Input{Status: &channel.Status{State: channel.StateOffline, CheckNowReady: true, FailingChecks: failing}}, signedIn(true, problem("Offline")), IconWarning},
-		{"paused before checks", Input{Status: &channel.Status{State: channel.StatePaused, CheckNowReady: true, FailingChecks: failing}}, signedIn(true, problem("Paused")), IconWarning},
+			[]line{problem("2 checks failing"), {CheckNow, "Check now", true}, {MyDevices, "My devices", true}, {Update, "Update available", true}, {Separator, "", false}, {SignOut, "Sign out", true}, {Quit, "Quit", true}}, IconWarning},
+		{"clock before checks", Input{Status: &channel.Status{State: channel.StateClock, FailingChecks: failing}}, signedIn(problem("Fix clock")), IconWarning},
+		{"offline before checks", Input{Status: &channel.Status{State: channel.StateOffline, FailingChecks: failing}}, signedIn(problem("Offline")), IconWarning},
+		{"paused before checks", Input{Status: &channel.Status{State: channel.StatePaused, FailingChecks: failing}}, signedIn(problem("Paused")), IconWarning},
 		{"signing out", Input{Status: &channel.Status{State: channel.StateSigningOut, FailingChecks: failing}}, bare, IconPlain},
 	}
 	for _, c := range cases {

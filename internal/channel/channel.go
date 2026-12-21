@@ -38,8 +38,8 @@ const (
 	// KindSignOut asks the service to sign the device out. Only the person who signed it in can.
 	KindSignOut = "signOut"
 	// KindCheckNow asks the service to read the device and report at once. Only the person who
-	// signed it in can, and the service takes it only while the status says it is ready. On macOS it
-	// carries the screen lock of the session, read at the click.
+	// signed it in can, and the service ignores one past its bounds. On macOS it carries the screen
+	// lock of the session, read at the click.
 	KindCheckNow = "checkNow"
 )
 
@@ -119,9 +119,6 @@ type Status struct {
 	// FailingChecks are those of the last report answer: null when it named none, empty when all
 	// checks pass.
 	FailingChecks []region.FailingCheck `json:"failingChecks"`
-	// CheckNowReady says that the service would take a Check now: no wait of the region, no Check now
-	// within the last minute, and room under the report limit of the region.
-	CheckNowReady bool `json:"checkNowReady"`
 }
 
 // Answer is the one answer to a request. It never holds the device token or the private key.

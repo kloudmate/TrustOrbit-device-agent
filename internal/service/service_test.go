@@ -1112,7 +1112,7 @@ func TestCheckNowCarriesTheSessionLock(t *testing.T) {
 }
 
 // The region takes at most 12 reports of a device in an hour. The service takes a Check now only
-// while fewer than 10 went out in the last hour, and says so in the status.
+// while fewer than 10 went out in the last hour, and at most one a minute.
 func TestCheckNowKeepsUnderTheReportLimit(t *testing.T) {
 	w := newWorld(t)
 	w.enroll(t)
@@ -1125,21 +1125,16 @@ func TestCheckNowKeepsUnderTheReportLimit(t *testing.T) {
 		t.Fatalf("%d reports", w.region.count())
 	}
 	w.now = w.now.Add(2 * time.Minute)
-	if w.service.Status().CheckNowReady {
-		t.Error("the status offers Check now at the budget")
-	}
 	if err := w.service.CheckNow(console, nil); err != nil || checkAsked(w.service) {
 		t.Errorf("a Check now at the budget was taken: %v", err)
 	}
 	w.now = start.Add(reportWindow)
-	if !w.service.Status().CheckNowReady {
-		t.Error("the first report of the hour still counts after an hour")
-	}
 	if err := w.service.CheckNow(console, nil); err != nil || !checkAsked(w.service) {
 		t.Errorf("a Check now under the budget was not taken: %v", err)
 	}
-	if w.service.Status().CheckNowReady {
-		t.Error("the status offers Check now within a minute of the last one")
+	w.now = w.now.Add(30 * time.Second)
+	if err := w.service.CheckNow(console, nil); err != nil || checkAsked(w.service) {
+		t.Errorf("a Check now within a minute of the last one was taken: %v", err)
 	}
 }
 
@@ -1150,13 +1145,15 @@ func TestRegionWaitIsNotOffline(t *testing.T) {
 	w.region.header = map[string]string{"Retry-After": "1800"}
 	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeEnrolled)
-	status := w.service.Status()
-	if status.State != channel.StateReporting || status.CheckNowReady {
-		t.Errorf("state %s, Check now ready %v within the wait", status.State, status.CheckNowReady)
+	if got := w.service.Status().State; got != channel.StateReporting {
+		t.Errorf("state %s within the wait", got)
+	}
+	if err := w.service.CheckNow(console, nil); err != nil || checkAsked(w.service) {
+		t.Errorf("a Check now within the wait was taken: %v", err)
 	}
 	w.now = w.now.Add(30 * time.Minute)
-	if !w.service.Status().CheckNowReady {
-		t.Error("Check now stays off after the wait")
+	if err := w.service.CheckNow(console, nil); err != nil || !checkAsked(w.service) {
+		t.Errorf("a Check now after the wait was not taken: %v", err)
 	}
 	w.region.answer(500, `{"error":{"code":"internal","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeRetry)

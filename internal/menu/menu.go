@@ -41,7 +41,9 @@ type Item struct {
 	Title string
 	// Shown is false for an item that this status leaves out.
 	Shown bool
-	// Clickable is false for a status line, and for Check now while the service would not take it.
+	// Clickable is false for a status line. Check now stays clickable while signed in, except while
+	// it shows Checking…: the service keeps its own bounds, and a click it does not take still
+	// refreshes the menu.
 	Clickable bool
 	// URL is the address that a click opens, or empty.
 	URL string
@@ -55,27 +57,32 @@ type Input struct {
 	Stopped bool
 	// Blocked says that the local page got no request after it was opened.
 	Blocked bool
+	// Checking says that the person clicked Check now within the last few seconds.
+	Checking bool
 	// AppOrigin is the web app of the region.
 	AppOrigin string
 }
 
 // Items gives each item of the menu, in Order.
 func Items(in Input) []Item {
-	signIn, signedIn, update, ready := false, false, false, false
+	signIn, signedIn, update := false, false, false
 	devices := in.AppOrigin
 	if s := in.Status; s != nil {
 		signIn = s.State == channel.StateNeedsSignIn
 		signedIn = isSignedIn(s)
 		update = s.UpdateAvailable
-		ready = s.CheckNowReady
 		if s.OrganizationID != "" {
 			devices = in.AppOrigin + "/o/" + url.PathEscape(s.OrganizationID) + "/devices/own"
 		}
 	}
 	problem := problemOf(in, signedIn)
+	checkNow := "Check now"
+	if in.Checking {
+		checkNow = "Checking…"
+	}
 	return []Item{
 		{ID: Problem, Title: problem, Shown: problem != ""},
-		{ID: CheckNow, Title: "Check now", Shown: signedIn, Clickable: ready},
+		{ID: CheckNow, Title: checkNow, Shown: signedIn, Clickable: !in.Checking},
 		{ID: MyDevices, Title: "My devices", Shown: true, Clickable: true, URL: devices},
 		{ID: Update, Title: "Update available", Shown: update, Clickable: true, URL: devices},
 		{ID: Separator, Shown: true},
