@@ -86,19 +86,28 @@ func TestPasswordPolicy(t *testing.T) {
 func TestLocalPolicyReadIsBounded(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
-	hanging := liveAccounts{timeout: 10 * time.Millisecond, call: func() (uint64, error) {
+	hanging := newLiveAccounts(func() (uint64, error) {
 		<-release
 		return 8, nil
-	}}
+	}, 10*time.Millisecond)
 	_, err := hanging.minPasswordLength(context.Background())
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("a hanging call gave %v, want the end of its bound", err)
 	}
+	if _, err := hanging.minPasswordLength(context.Background()); !errors.Is(err, errCallBusy) {
+		t.Errorf("a read while a call hangs gave %v, want no second call", err)
+	}
 	if got := passwordPolicy(context.Background(), systemView{registry: newRegistry(windows11Home()), accounts: hanging}); got.length != nil || got.cause != "netapi_timeout" {
 		t.Errorf("a hanging call gave length %s cause %q", lengthText(got.length), got.cause)
 	}
-	quick := liveAccounts{timeout: time.Minute, call: func() (uint64, error) { return 8, nil }}
-	if n, err := quick.minPasswordLength(context.Background()); n != 8 || err != nil {
-		t.Errorf("a quick call gave %d %v", n, err)
+	calls := 0
+	quick := newLiveAccounts(func() (uint64, error) { calls++; return 8, nil }, time.Minute)
+	for range 2 {
+		if n, err := quick.minPasswordLength(context.Background()); n != 8 || err != nil {
+			t.Errorf("a quick call gave %d %v", n, err)
+		}
+	}
+	if calls != 2 {
+		t.Errorf("%d calls, want 2: an ended call frees the next", calls)
 	}
 }

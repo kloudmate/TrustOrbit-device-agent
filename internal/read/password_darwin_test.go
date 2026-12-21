@@ -106,6 +106,12 @@ func TestPasswordPolicy(t *testing.T) {
 		{"a content rule past the list is null", func(m *recordedMac) {
 			m.commands[pwpolicyCommand] = answer(accountPolicies(contentPolicies(`<dict><key>policyContent</key><string>policyAttributePassword matches '.{300,}'</string></dict>`)))
 		}, nil, "pwpolicy_output"},
+		{"a length rule of another form is null", func(m *recordedMac) {
+			m.commands[pwpolicyCommand] = answer(accountPolicies(contentPolicies(`<dict><key>policyContent</key><string>policyAttributePassword matches '^.{12,}$'</string></dict>`)))
+		}, nil, "pwpolicy_output"},
+		{"a minimumLength wins over a length rule of another form", func(m *recordedMac) {
+			m.commands[pwpolicyCommand] = answer(accountPolicies(contentPolicies(`<dict><key>policyContent</key><string>policyAttributePassword matches '^.{12,}$'</string><key>policyParameters</key><dict><key>minimumLength</key><integer>12</integer></dict></dict>`)))
+		}, length(12), ""},
 		{"an unreadable profile is null", func(m *recordedMac) {
 			m.unreadable["/"+passcodeProfile] = true
 		}, nil, "profile_read"},

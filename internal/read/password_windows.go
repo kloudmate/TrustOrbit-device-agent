@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -85,11 +86,23 @@ type userModalsInfo0 struct {
 type liveAccounts struct {
 	call    func() (uint64, error)
 	timeout time.Duration
+	// busy holds while a call runs, so a call that hangs past its bound is never joined by more.
+	busy *atomic.Bool
 }
+
+func newLiveAccounts(call func() (uint64, error), timeout time.Duration) liveAccounts {
+	return liveAccounts{call: call, timeout: timeout, busy: new(atomic.Bool)}
+}
+
+// errCallBusy is an earlier call that still runs past its bound.
+var errCallBusy = fmt.Errorf("an earlier call still runs: %w", context.DeadlineExceeded)
 
 // minPasswordLength runs the call on its own goroutine, as it takes no deadline. A call past the
 // bound is left to end by itself, and its answer is dropped.
 func (a liveAccounts) minPasswordLength(ctx context.Context) (uint64, error) {
+	if !a.busy.CompareAndSwap(false, true) {
+		return 0, errCallBusy
+	}
 	ctx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 	type answer struct {
@@ -98,6 +111,7 @@ func (a liveAccounts) minPasswordLength(ctx context.Context) (uint64, error) {
 	}
 	done := make(chan answer, 1)
 	go func() {
+		defer a.busy.Store(false)
 		n, err := a.call()
 		done <- answer{n, err}
 	}()
@@ -111,6 +125,10 @@ func (a liveAccounts) minPasswordLength(ctx context.Context) (uint64, error) {
 
 // userModalsMinLength reads the policy of the local computer: a null server name.
 func userModalsMinLength() (uint64, error) {
+	// Call panics on a missing DLL or procedure, so Find turns that into an error first.
+	if err := procNetUserModalsGet.Find(); err != nil {
+		return 0, err
+	}
 	var buf *byte
 	status, _, _ := procNetUserModalsGet.Call(0, 0, uintptr(unsafe.Pointer(&buf)))
 	if status != 0 {

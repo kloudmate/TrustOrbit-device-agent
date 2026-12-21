@@ -14,6 +14,9 @@ import (
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 )
 
+// accounts is shared by every read, so its bound on calls in flight holds across reads.
+var accounts = newLiveAccounts(userModalsMinLength, accountsTimeout)
+
 // FallbackIDPath keeps the random seed of the hardware fingerprint of a device with a
 // placeholder UUID.
 const FallbackIDPath = `C:\ProgramData\TrustOrbit\device-id`
@@ -127,7 +130,7 @@ func Read(ctx context.Context, in Input) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
-	out := readOutput(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}, accounts: liveAccounts{call: userModalsMinLength, timeout: accountsTimeout}}, in)
+	out := readOutput(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}, accounts: accounts}, in)
 	out.Reads.OS = osValue
 	return out, nil
 }

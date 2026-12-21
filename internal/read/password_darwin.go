@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/report"
 )
@@ -20,8 +21,8 @@ const (
 )
 
 // lengthContentPattern is the rule that sets a minimum length in the policy content of an
-// account policy, such as policyAttributePassword matches '.{8,}+'. A content rule of another
-// form sets no length.
+// account policy, such as policyAttributePassword matches '.{8,}+'. A content rule with no length
+// of the form .{ sets no length.
 var lengthContentPattern = regexp.MustCompile(`^\s*policyAttributePassword\s+matches\s+'\.\{([0-9]{1,3}),[0-9]{0,3}\}\+?'\s*$`)
 
 // passwordPolicy reads the minimum password length that macOS enforces for local sign-in: the
@@ -100,6 +101,10 @@ func policyLength(policy plistDict) (int, error) {
 	content, _ := policy.text("policyContent")
 	m := lengthContentPattern.FindStringSubmatch(content)
 	if m == nil {
+		// A length rule of another form is not a value: the read never takes it as no length.
+		if strings.Contains(content, ".{") {
+			return 0, errors.New("length rule of another form")
+		}
 		return 0, nil
 	}
 	n, err := strconv.Atoi(m[1])
