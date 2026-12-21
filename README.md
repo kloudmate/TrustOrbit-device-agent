@@ -10,7 +10,7 @@ The agent is under development. No release exists yet.
 - Screen lock: whether a password is asked when the screen wakes, and the idle time before the lock.
 - Automatic system updates.
 - Antivirus. On macOS, XProtect counts when it is present and on, and so does any security product with an active Endpoint Security extension. Else the agent reads only whether an antivirus app is installed.
-- A password manager. The agent reads only whether one is installed as an app, never a browser or Safari extension. On macOS 15 and later, the Passwords app of macOS counts.
+- Password policy (minimum length): the minimum password length that the system enforces for local sign-in, from the local policy and from a policy of a device management (MDM) profile. Only the number is sent. No policy is 0.
 - The name, version, build and architecture of the system, and the agent's own version.
 
 `docs/published-list.md` will list each field, its type and how the agent reads it on each system. TrustOrbit refuses a report with a field that is not on that list.

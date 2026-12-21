@@ -59,7 +59,7 @@ func TestSendReport(t *testing.T) {
 		}
 		body, _ := io.ReadAll(r.Body)
 		var fields map[string]any
-		if err := json.Unmarshal(body, &fields); err != nil || fields["schemaVersion"] != float64(1) {
+		if err := json.Unmarshal(body, &fields); err != nil || fields["schemaVersion"] != float64(report.SchemaVersion) {
 			t.Errorf("body is not a report: %s", body)
 		}
 		_, _ = w.Write([]byte(`{"intervalHours":6,"latestVersion":"1.4.0"}`))

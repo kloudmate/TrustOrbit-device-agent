@@ -118,6 +118,7 @@ type world struct {
 	now     time.Time
 	reads   report.Reads
 	person  read.PersonValues
+	unread  []read.Unread
 	inputs  []read.Input
 }
 
@@ -148,7 +149,7 @@ func newWorld(t *testing.T) *world {
 		Client:              region.NewClient(),
 		Read: func(_ context.Context, in read.Input) (read.Output, error) {
 			w.inputs = append(w.inputs, in)
-			return read.Output{Reads: w.reads, Person: w.person}, nil
+			return read.Output{Reads: w.reads, Person: w.person, Unread: w.unread}, nil
 		},
 		Now:         func() time.Time { return w.now },
 		DefaultName: "Anna's MacBook",
@@ -209,7 +210,7 @@ func TestReportsAtOnceAfterTheToken(t *testing.T) {
 	if err != nil || saved == nil || saved.LocalAccount != "501" || saved.LastReportAt != w.now {
 		t.Errorf("stored enrollment %+v %v", saved, err)
 	}
-	if got := w.region.reports[0]; got["schemaVersion"] != float64(1) || got["deviceToken"] != nil {
+	if got := w.region.reports[0]; got["schemaVersion"] != float64(report.SchemaVersion) || got["deviceToken"] != nil {
 		t.Errorf("report %v", got)
 	}
 }
@@ -575,7 +576,7 @@ func TestPersonValuesAreKeptWhenNoReportIsDue(t *testing.T) {
 	w.enroll(t)
 	w.service.cycle(context.Background(), wakeEnrolled)
 	minutes := 5
-	w.person = read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}, PasswordManager: true}
+	w.person = read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}}
 	w.now = w.now.Add(time.Hour)
 	w.service.cycle(context.Background(), wakeTick)
 	if w.region.count() != 1 {
@@ -598,7 +599,7 @@ func TestPersonValuesFollowTheEnrollment(t *testing.T) {
 	w := newWorld(t)
 	w.enroll(t)
 	old := *w.service.enrollment
-	w.person = read.PersonValues{Read: true, PasswordManager: true}
+	w.person = read.PersonValues{Read: true}
 	w.service.cycle(context.Background(), wakeEnrolled)
 	w.enroll(t)
 	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.PersonValues != (read.PersonValues{}) {
@@ -732,6 +733,29 @@ func TestRefusedTokenLogsItsCause(t *testing.T) {
 	}
 }
 
+// A value that could not be read logs its field and cause once while the cause stays the same.
+func TestUnreadValueLogsItsCauseOnce(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	var lines strings.Builder
+	w.service.Logger = slog.New(slog.NewTextHandler(&lines, nil))
+	w.unread = []read.Unread{{Field: report.FieldPasswordMinLength, Cause: "pwpolicy_exit"}}
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.service.cycle(context.Background(), wakeCheck)
+	if got := strings.Count(lines.String(), "field=passwordMinLength cause=pwpolicy_exit"); got != 1 {
+		t.Errorf("%d lines for one cause, want 1: %q", got, lines.String())
+	}
+	w.unread = []read.Unread{{Field: report.FieldPasswordMinLength, Cause: "profile_read"}}
+	w.service.cycle(context.Background(), wakeCheck)
+	w.unread = nil
+	w.service.cycle(context.Background(), wakeCheck)
+	w.unread = []read.Unread{{Field: report.FieldPasswordMinLength, Cause: "profile_read"}}
+	w.service.cycle(context.Background(), wakeCheck)
+	if got := strings.Count(lines.String(), "cause=profile_read"); got != 2 {
+		t.Errorf("%d lines for a new cause and its return, want 2: %q", got, lines.String())
+	}
+}
+
 const failingAnswer = `{"intervalHours":24,"latestVersion":"0.1.0","failingChecks":[{"checkId":"chk_2a3b4c5d6e7f8g","name":"Screen lock"}]}`
 
 // The failing checks of the last report answer reach the status, and leave with the token.
@@ -767,7 +791,7 @@ func TestFailingChecksFollowTheLastAnswer(t *testing.T) {
 func TestSignOutDropsTheTokenOnlyAfterTheRegionConfirms(t *testing.T) {
 	w := newWorld(t)
 	w.enroll(t)
-	w.person = read.PersonValues{Read: true, PasswordManager: true}
+	w.person = read.PersonValues{Read: true}
 	w.service.cycle(context.Background(), wakeEnrolled)
 	if err := w.service.SignOut(console); err != nil {
 		t.Fatal(err)
@@ -783,7 +807,7 @@ func TestSignOutDropsTheTokenOnlyAfterTheRegionConfirms(t *testing.T) {
 	w.region.answer(503, `{"error":{"code":"unavailable","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeSignOut)
 	saved, _ := store.New(w.vault).Enrollment()
-	if saved == nil || saved.DeviceToken != token || !saved.SigningOut || !saved.PersonValues.PasswordManager {
+	if saved == nil || saved.DeviceToken != token || !saved.SigningOut || !saved.PersonValues.Read {
 		t.Fatalf("a failed sign-out left %+v", saved)
 	}
 	if got := w.service.Status().State; got != channel.StateSigningOut {

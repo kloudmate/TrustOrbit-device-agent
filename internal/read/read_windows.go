@@ -127,7 +127,7 @@ func Read(ctx context.Context, in Input) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
-	out := readOutput(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}}, in)
+	out := readOutput(ctx, systemView{registry: liveRegistry{}, wmi: liveWMI{}, accounts: liveAccounts{call: userModalsMinLength, timeout: accountsTimeout}}, in)
 	out.Reads.OS = osValue
 	return out, nil
 }
@@ -137,12 +137,15 @@ func Read(ctx context.Context, in Input) (Output, error) {
 func readOutput(ctx context.Context, sys systemView, in Input) Output {
 	person := personInput{
 		person: in.Person,
-		kept:   personValues{read: in.Kept.Read, screenLock: in.Kept.ScreenLock, passwordManager: in.Kept.PasswordManager},
+		kept:   personValues{read: in.Kept.Read, screenLock: in.Kept.ScreenLock},
 	}
 	reads, kept := readValues(ctx, sys, person)
+	policy := passwordPolicy(ctx, sys)
+	reads.PasswordMinLength = policy.length
 	return Output{
 		Reads:  reads,
-		Person: PersonValues{Read: kept.read, ScreenLock: kept.screenLock, PasswordManager: kept.passwordManager},
+		Person: PersonValues{Read: kept.read, ScreenLock: kept.screenLock},
+		Unread: policy.unread(),
 	}
 }
 
@@ -150,19 +153,19 @@ func readOutput(ctx context.Context, sys systemView, in Input) Output {
 type systemView struct {
 	registry registryView
 	wmi      wmiView
+	accounts accountsView
 }
 
-// readValues reads each value of the published list but the system, and gives the values of the
-// person to keep.
+// readValues reads each value of the published list but the system and the password policy, and
+// gives the values of the person to keep.
 func readValues(ctx context.Context, sys systemView, in personInput) (report.Reads, personValues) {
 	settings := readSettings(sys.registry, in)
 	diskEncryption, antivirus := readWMI(ctx, sys.wmi)
 	return report.Reads{
-		DiskEncryption:  diskEncryption,
-		ScreenLock:      settings.screenLock,
-		AutoUpdates:     settings.autoUpdates,
-		Antivirus:       antivirus,
-		PasswordManager: settings.passwordManager,
+		DiskEncryption: diskEncryption,
+		ScreenLock:     settings.screenLock,
+		AutoUpdates:    settings.autoUpdates,
+		Antivirus:      antivirus,
 	}, settings.person
 }
 

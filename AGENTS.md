@@ -9,7 +9,7 @@ The design of the agent is the W17 design of the TrustOrbit product repository, 
 Each rule holds in every change. A test proves each one.
 
 - **Read only.** The agent reads settings. It never changes a setting, a file or a process on the device.
-- **The published list.** A report holds only the fields of `schema/report-v1.json`. That file has the same bytes as the server copy in the product repository. A new field needs a new schema version, the server change, and a line in `docs/published-list.md`, in the same change.
+- **The published list.** A report holds only the fields of `schema/report-v2.json`. That file has the same bytes as the server copy in the product repository. A new field needs a new schema version, the server change, and a line in `docs/published-list.md`, in the same change.
 - **Nothing private.** No file content, browsing history, keystrokes or screen content. No serial number, user name or host name in a report.
 - **No command channel.** The agent never runs a command, a script or a file that the server sends. The answer to a report carries only data: the report interval, the latest version and the failing checks.
 - **No self-update.** A new version comes through the installer. The agent only shows "Update available".

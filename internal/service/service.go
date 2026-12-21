@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"reflect"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -84,6 +85,8 @@ type Service struct {
 	holdUntil time.Time
 	// checkedAt is the time of the last Check now that the service took.
 	checkedAt time.Time
+	// unreadLogged names the values not read, with their causes, that the log holds last.
+	unreadLogged string
 }
 
 // New loads the enrollment of the device, if any.
@@ -184,6 +187,7 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 		s.Logger.Warn("device read failed", "cause", "os")
 		return
 	}
+	s.logUnread(out.Unread)
 	e := *enrollment
 	if !reflect.DeepEqual(out.Person, e.PersonValues) {
 		e.PersonValues = out.Person
@@ -207,6 +211,25 @@ func (s *Service) cycle(ctx context.Context, cause wake) {
 		return
 	}
 	s.send(ctx, e, built, key)
+}
+
+// logUnread logs each value that could not be read, with its cause, once while the causes stay
+// the same, so each read does not repeat the line.
+func (s *Service) logUnread(unread []read.Unread) {
+	var key strings.Builder
+	for _, u := range unread {
+		key.WriteString(u.Field + ":" + u.Cause + ";")
+	}
+	s.mu.Lock()
+	changed := key.String() != s.unreadLogged
+	s.unreadLogged = key.String()
+	s.mu.Unlock()
+	if !changed {
+		return
+	}
+	for _, u := range unread {
+		s.Logger.Warn("value not read", "field", u.Field, "cause", u.Cause)
+	}
 }
 
 // keepPersonValues stores the newest values of the person at once, also when no report is due, so
