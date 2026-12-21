@@ -94,6 +94,10 @@ func TestRefusals(t *testing.T) {
 	if !Gone(err) || Paused(err) || Unauthenticated(err) {
 		t.Errorf("404: %v", err)
 	}
+	_, err = send(t, answerWith(404, `<html>Not Found</html>`, nil))
+	if Gone(err) || Paused(err) || Unauthenticated(err) {
+		t.Errorf("404 without the code of the region: %v", err)
+	}
 	_, err = send(t, answerWith(409, `{"error":{"code":"refused","requestId":"r","reason":"clock"}}`, nil))
 	if !ClockRefused(err) {
 		t.Errorf("clock: %v", err)

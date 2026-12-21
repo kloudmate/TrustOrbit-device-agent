@@ -372,6 +372,7 @@ func TestOtherRefusalsKeepTheToken(t *testing.T) {
 		{429, `{"error":{"code":"too_many_reports","requestId":"r"}}`, map[string]string{"Retry-After": "300"}, channel.StateReporting, true},
 		{500, `{"error":{"code":"internal","requestId":"r"}}`, nil, channel.StateOffline, true},
 		{503, `{"error":{"code":"unavailable","requestId":"r"}}`, nil, channel.StateOffline, true},
+		{404, `<html>Not Found</html>`, nil, channel.StateOffline, true},
 		{400, `{"error":{"code":"invalid_input","requestId":"r"}}`, nil, channel.StateOffline, true},
 	}
 	for _, c := range cases {
@@ -509,8 +510,8 @@ func TestAnswerOfAnOldTokenKeepsTheNewOne(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	for _, status := range []int{401, 403, 500} {
-		w.region.answer(status, `{"error":{"code":"x","requestId":"r"}}`)
+	for _, status := range []int{401, 403, 404, 500} {
+		w.region.answer(status, `{"error":{"code":"not_found","requestId":"r"}}`)
 		w.service.send(context.Background(), enrollment, built, "key")
 		saved, _ := store.New(w.vault).Enrollment()
 		if saved == nil || saved.DeviceToken != newToken || w.service.Status().State != channel.StateReporting {
