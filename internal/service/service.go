@@ -274,6 +274,8 @@ func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built r
 		s.accepted(enrollment)
 	case region.Unauthenticated(err):
 		s.dropToken(sent, "unauthenticated")
+	case region.Gone(err):
+		s.dropToken(sent, "not_found")
 	case region.Paused(err):
 		s.settle(sent, channel.StatePaused, "paused")
 	case region.ClockRefused(err):

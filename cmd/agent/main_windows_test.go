@@ -15,7 +15,7 @@ import (
 // ShellExecute runs files and programs too, so the user part opens only web addresses.
 func TestOpenURLTakesOnlyWebAddresses(t *testing.T) {
 	good := []string{
-		"https://app.example.test/o/org_1/devices/own",
+		"https://app.example.test/devices/own",
 		"http://127.0.0.1:52811/aGVsbG8",
 		"https://github.com/kloudmate/trustorbit-device-agent/blob/develop/docs/published-list.md",
 	}
