@@ -471,8 +471,8 @@ func (s *Service) Sign(req channel.SignRequest) (string, error) {
 	return base64.RawURLEncoding.EncodeToString(ed25519.Sign(s.Identity.PrivateKey, []byte(text))), nil
 }
 
-// StoreToken keeps the device token of a new enrollment with the local account of the peer, and
-// reports at once.
+// StoreToken keeps the device token of a new enrollment with the local account of the peer and the
+// screen lock of its session, and reports at once. So a sign-in sends one report.
 func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error {
 	target, cause := tokenRefusal(peer, req, s.Regions)
 	if cause != "" {
@@ -489,6 +489,7 @@ func (s *Service) StoreToken(peer channel.Peer, req channel.TokenRequest) error 
 		LocalAccount:     peer.Account,
 		IntervalHours:    clampInterval(req.IntervalHours),
 		LatestVersion:    req.LatestVersion,
+		SessionLock:      req.SessionLock,
 	}
 	s.mu.Lock()
 	err := s.Store.SaveEnrollment(e)
@@ -651,6 +652,8 @@ func tokenRefusal(peer channel.Peer, req channel.TokenRequest, regions []region.
 		return target, "names"
 	case req.LatestVersion != "" && !report.ValidVersion(req.LatestVersion):
 		return target, "latest_version"
+	case req.SessionLock != nil && !req.SessionLock.Valid():
+		return target, "session_lock"
 	case peer.Account == "":
 		return target, "peer_account"
 	}

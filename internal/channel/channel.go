@@ -101,6 +101,9 @@ type TokenRequest struct {
 	DeviceName       string `json:"deviceName"`
 	IntervalHours    int    `json:"intervalHours"`
 	LatestVersion    string `json:"latestVersion"`
+	// SessionLock is the screen lock that the user part read in its session at the hand-off, on
+	// macOS, so the first report already holds it.
+	SessionLock *read.SessionLock `json:"sessionLock,omitempty"`
 }
 
 type Status struct {

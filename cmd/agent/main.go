@@ -402,7 +402,10 @@ func (s service) Sign(req channel.SignRequest) (string, error) {
 	return answer.Signature, nil
 }
 
+// StoreToken hands the token to the service with the screen lock of this session, so the first
+// report holds it and no second report follows for the lock alone.
 func (s service) StoreToken(req channel.TokenRequest) error {
+	req.SessionLock = readSessionLock(context.Background())
 	answer, err := s.exchange(channel.Request{Kind: channel.KindToken, Token: &req})
 	if err != nil {
 		return err

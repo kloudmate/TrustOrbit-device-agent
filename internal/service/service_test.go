@@ -242,15 +242,40 @@ func TestReportsOnChangeOrAtTheInterval(t *testing.T) {
 
 // The session lock reaches the service right after the report of the enrollment. The region keeps
 // only a report read after the last one it took, so the second report carries a later time.
-func TestSessionLockReportAfterTheEnrollmentIsLater(t *testing.T) {
+// A sign-in hands the screen lock of the session with the token, so the sign-in sends one report
+// that holds it. A later change of the lock still sends a later report, with a later time.
+func TestSignInSendsOneReportWithTheSessionLock(t *testing.T) {
 	w := newWorld(t)
-	w.enroll(t)
+	on := true
+	lock := read.SessionLock{AskForPassword: &on}
+	err := w.service.StoreToken(console, channel.TokenRequest{
+		DeviceToken: token, OrganizationID: orgID, OrganizationName: "Example", DeviceID: deviceID,
+		DeviceName: "Anna's MacBook", IntervalHours: 24, LatestVersion: "0.1.0", SessionLock: &lock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	w.service.cycle(context.Background(), wakeEnrolled)
+	if w.region.count() != 1 || !reflect.DeepEqual(w.inputs[0].Session, &lock) {
+		t.Fatalf("%d reports, first read with %+v", w.region.count(), w.inputs[0].Session)
+	}
+	if err := w.service.KeepSessionLock(console, lock); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.service.sessionChanged:
+		t.Fatal("the first poll after the sign-in woke the service for the same lock")
+	default:
+	}
 	w.now = w.now.Add(107 * time.Millisecond)
-	w.reads.ScreenLock = &report.ScreenLock{On: true, Minutes: new(int)}
+	off := false
+	if err := w.service.KeepSessionLock(console, read.SessionLock{AskForPassword: &off}); err != nil {
+		t.Fatal(err)
+	}
+	w.reads.ScreenLock = &report.ScreenLock{On: false}
 	w.service.cycle(context.Background(), wakeSession)
 	if w.region.count() != 2 {
-		t.Fatalf("%d reports, want the enrollment report and the session lock report", w.region.count())
+		t.Fatalf("%d reports, want the sign-in report and the changed lock report", w.region.count())
 	}
 	var times [2]time.Time
 	for i, sent := range w.region.reports {
@@ -262,7 +287,7 @@ func TestSessionLockReportAfterTheEnrollmentIsLater(t *testing.T) {
 		times[i] = at
 	}
 	if !times[1].After(times[0]) {
-		t.Errorf("the session lock report at %s is not after the enrollment report at %s", times[1], times[0])
+		t.Errorf("the session lock report at %s is not after the sign-in report at %s", times[1], times[0])
 	}
 }
 
@@ -420,6 +445,10 @@ func TestStoreTokenRefusesBadInput(t *testing.T) {
 		"device off pattern":         func(r *channel.TokenRequest) { r.DeviceID = "itm_0" },
 		"long device name":           func(r *channel.TokenRequest) { r.DeviceName = strings.Repeat("a", 65) },
 		"latest version off pattern": func(r *channel.TokenRequest) { r.LatestVersion = "rm -rf" },
+		"session lock off its bounds": func(r *channel.TokenRequest) {
+			half := 0.5
+			r.SessionLock = &read.SessionLock{DelaySeconds: &half}
+		},
 	}
 	for name, change := range cases {
 		w := newWorld(t)
