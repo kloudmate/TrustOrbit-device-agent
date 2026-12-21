@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -82,6 +83,7 @@ func newRecordedMac() *recordedMac {
 			"Applications/Bitwarden.app/Contents/Info.plist":                         app("com.bitwarden.desktop"),
 			"Applications/Utilities/Terminal.app/Contents/Info.plist":                app("com.apple.Terminal"),
 			"Library/Application Support/Microsoft/Defender.app/Contents/Info.plist": app("com.microsoft.wdav"),
+			fsPath(systemExtensions):                                                 systemExtensionsDB(exampleVPN),
 		},
 		unreadable: map[string]bool{},
 		commands: map[string]recordedCommand{
@@ -218,6 +220,78 @@ func TestPlist(t *testing.T) {
 	}
 }
 
+func TestNestedPlist(t *testing.T) {
+	dict, err := parsePlist(plist(`<key>list</key><array><dict><key>s</key><string>v</string></dict><string>x</string><array/></array>` +
+		`<key>d</key><dict><key>e</key><dict><key>n</key><integer>2</integer></dict></dict>`).Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, ok := dict.array("list")
+	if !ok || len(list) != 3 || list[1].text != "x" || list[2].kind != "array" {
+		t.Fatalf("array %+v %v", list, ok)
+	}
+	if s, ok := list[0].dict.text("s"); s != "v" || !ok {
+		t.Errorf("dict in an array %q %v", s, ok)
+	}
+	d, _ := dict.dict("d")
+	e, ok := d.dict("e")
+	if n, held, err := e.number("n"); !ok || n != 2 || !held || err != nil {
+		t.Errorf("dict in a dict %v %v %v %v", ok, n, held, err)
+	}
+	if _, ok := dict.dict("list"); ok {
+		t.Error("an array read as a dict")
+	}
+	if _, ok := dict.array("missing"); ok {
+		t.Error("a missing key read as an array")
+	}
+	for _, bad := range []string{
+		`<plist><dict><key>a</key><array><string>x</string></dict></plist>`,
+		`<plist><dict><key>a</key><dict><key>b</key></dict></dict></plist>`,
+		`<plist><dict><key>a</key><array><dict><true/></dict></array></dict></plist>`,
+	} {
+		if _, err := parsePlist([]byte(bad)); err == nil {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}
+
+// A nesting past the bound keeps only the kind of its deepest value, and the keys after it. The
+// top-level dict counts.
+func TestDeepPlistIsBounded(t *testing.T) {
+	depth := 100000
+	dict, err := parsePlist(plist(`<key>deep</key>` + strings.Repeat("<array>", depth) + strings.Repeat("</array>", depth) + `<key>after</key><string>a</string>`).Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := 1
+	value := dict["deep"]
+	for len(value.array) > 0 {
+		value = value.array[0]
+		kept++
+	}
+	if kept != maxPlistDepth {
+		t.Errorf("%d arrays kept, want %d", kept, maxPlistDepth)
+	}
+	if a, _ := dict.text("after"); a != "a" {
+		t.Errorf("the key after the nesting %q", a)
+	}
+
+	dict, err = parsePlist(plist(`<key>deep</key>` + strings.Repeat("<dict><key>k</key>", depth) + "<true/>" + strings.Repeat("</dict>", depth) + `<key>after</key><string>a</string>`).Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept = 1
+	for next, ok := dict.dict("deep"); ok; next, ok = next.dict("k") {
+		kept++
+	}
+	if kept != maxPlistDepth {
+		t.Errorf("%d dicts kept, want %d", kept, maxPlistDepth)
+	}
+	if a, _ := dict.text("after"); a != "a" {
+		t.Errorf("the key after the nesting %q", a)
+	}
+}
+
 // A binary property list is converted by plutil, and only an Info.plist that names a listed ID is.
 func TestBinaryPlistIsConverted(t *testing.T) {
 	m := newRecordedMac()
@@ -251,6 +325,142 @@ func (c *convertingMac) convertPlist(_ context.Context, data []byte) ([]byte, er
 		return nil, errors.New("plutil exited 1")
 	}
 	return converted, nil
+}
+
+// systemExtension is one entry of db.plist, with the keys that a Mac run showed.
+type systemExtension struct {
+	category, state, team, bundlePath, originPath string
+}
+
+var (
+	exampleVPN = systemExtension{
+		category:   "com.apple.system_extension.network_extension",
+		state:      activatedEnabled,
+		team:       "N4V7PQ2RX8",
+		bundlePath: "/Applications/Example VPN.app",
+		originPath: "/Applications/Example VPN.app/Contents/Library/SystemExtensions/com.example.vpn.tunnel.systemextension",
+	}
+	exampleSecurity = systemExtension{
+		category:   endpointSecurityCategory,
+		state:      activatedEnabled,
+		team:       "K3S8LM5TQ2",
+		bundlePath: "/Applications/Example Security.app",
+		originPath: "/Applications/Example Security.app/Contents/Library/SystemExtensions/com.example.security.agent.systemextension",
+	}
+)
+
+const exampleSecurityApp = "Applications/Example Security.app/Contents/Info.plist"
+
+func systemExtensionsDB(extensions ...systemExtension) *fstest.MapFile {
+	var entries strings.Builder
+	for _, e := range extensions {
+		container := ""
+		if e.bundlePath != "" {
+			container = `<key>container</key><dict><key>bundlePath</key><string>` + e.bundlePath + `</string><key>cdhash</key><data>ur7a3g==</data><key>teamID</key><string>` + e.team + `</string></dict>`
+		}
+		fmt.Fprintf(&entries, `<dict><key>additionalLaunchDaemonPaths</key><array/><key>categories</key><array><string>%s</string></array>%s`+
+			`<key>identifier</key><string>com.example.extension</string><key>originPath</key><string>%s</string>`+
+			`<key>references</key><array><dict><key>appIdentifier</key><string>com.example.app</string><key>teamID</key><string>%s</string></dict></array>`+
+			`<key>state</key><string>%s</string><key>teamID</key><string>%s</string></dict>`,
+			e.category, container, e.originPath, e.team, e.state, e.team)
+	}
+	return plist(`<key>bootUUID</key><string>5B0E1C2A-9D3F-4E6A-8B7C-1D2E3F4A5B6C</string><key>extensionPolicies</key><array><dict><key>allowedTeamIDs</key><array/></dict></array>` +
+		`<key>extensions</key><array>` + entries.String() + `</array><key>version</key><integer>1</integer>`)
+}
+
+func TestEndpointSecurityActive(t *testing.T) {
+	withHost := func(e systemExtension) func(m *recordedMac) {
+		return func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB(exampleVPN, e)
+			m.files[exampleSecurityApp] = app("com.example.security")
+		}
+	}
+	changed := func(change func(e *systemExtension)) systemExtension {
+		e := exampleSecurity
+		change(&e)
+		return e
+	}
+	cases := []struct {
+		name   string
+		change func(m *recordedMac)
+		want   *bool
+	}{
+		{"an active extension of a third party", withHost(exampleSecurity), boolOf(true)},
+		{"the extension at originPath without a container", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB(changed(func(e *systemExtension) { e.bundlePath = "" }))
+			m.files[fsPath(exampleSecurity.originPath)+"/Contents/Info.plist"] = app("com.example.security.agent")
+		}, boolOf(true)},
+		{"no extension at originPath without a container is not counted", withHost(changed(func(e *systemExtension) { e.bundlePath = "" })), boolOf(false)},
+		{"an extension waiting for the user is not counted", withHost(changed(func(e *systemExtension) { e.state = "activated_waiting_for_user" })), boolOf(false)},
+		{"an extension waiting to uninstall is not counted", withHost(changed(func(e *systemExtension) { e.state = "terminated_waiting_to_uninstall_on_reboot" })), boolOf(false)},
+		{"an extension whose host app is gone is not counted", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB(exampleVPN, exampleSecurity)
+		}, boolOf(false)},
+		{"a network extension only is not counted", func(m *recordedMac) {
+			m.files["Applications/Example VPN.app/Contents/Info.plist"] = app("com.example.vpn")
+		}, boolOf(false)},
+		{"an extension of Apple, with no team ID, is not counted", withHost(changed(func(e *systemExtension) { e.team = "" })), boolOf(false)},
+		{"a host that is no absolute path is not counted", withHost(changed(func(e *systemExtension) {
+			e.bundlePath = "Applications/Example Security.app"
+			e.originPath = ""
+		})), boolOf(false)},
+		{"no extension at all", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB()
+		}, boolOf(false)},
+		{"an unreadable host app with no find is null", func(m *recordedMac) {
+			withHost(exampleSecurity)(m)
+			m.unreadable["/"+exampleSecurityApp] = true
+		}, nil},
+		{"an unreadable db.plist is null", func(m *recordedMac) {
+			withHost(exampleSecurity)(m)
+			m.unreadable[systemExtensions] = true
+		}, nil},
+		{"no db.plist is null", func(m *recordedMac) {
+			delete(m.files, fsPath(systemExtensions))
+		}, nil},
+		{"a malformed db.plist is null", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = &fstest.MapFile{Data: []byte(`<?xml version="1.0"?><plist><dict><key>extensions</key><array><dict>`)}
+		}, nil},
+		{"a db.plist without extensions is null", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = plist(`<key>version</key><integer>1</integer>`)
+		}, nil},
+		{"a binary db.plist that plutil cannot convert is null", func(m *recordedMac) {
+			m.files[fsPath(systemExtensions)] = &fstest.MapFile{Data: []byte("bplist00\x01")}
+		}, nil},
+	}
+	for _, c := range cases {
+		m := newRecordedMac()
+		c.change(m)
+		if got := endpointSecurityActive(context.Background(), m); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// The recorded db.plist, as XML and as binary, holds an active Endpoint Security extension beside a
+// network extension.
+func TestRecordedSystemExtensions(t *testing.T) {
+	recordedXML, err := os.ReadFile("testdata/db.plist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordedBinary, err := os.ReadFile("testdata/db.bplist")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{recordedXML, recordedBinary} {
+		m := newRecordedMac()
+		m.files[fsPath(systemExtensions)] = &fstest.MapFile{Data: data}
+		m.files[exampleSecurityApp] = app("com.example.security")
+		converted := &convertingMac{recordedMac: m, xml: map[string][]byte{string(recordedBinary): recordedXML}}
+		if got := endpointSecurityActive(context.Background(), converted); !reflect.DeepEqual(got, boolOf(true)) {
+			t.Errorf("%.8s: %v, want true", data, got)
+		}
+		delete(m.files, exampleSecurityApp)
+		if got := endpointSecurityActive(context.Background(), converted); !reflect.DeepEqual(got, boolOf(false)) {
+			t.Errorf("%.8s without the host app: %v, want false", data, got)
+		}
+	}
 }
 
 func TestDiskEncryption(t *testing.T) {
@@ -633,4 +843,200 @@ type personReadingMac struct {
 func (p *personReadingMac) readPersonFile(file personFile, limit int64) ([]byte, error) {
 	*p.read = append(*p.read, file.path())
 	return p.recordedMac.readPersonFile(file, limit)
+}
+
+const (
+	xprotectPrimary = "private/var/protected/xprotect/XProtect.bundle/Contents/Info.plist"
+	xprotectLegacy  = "Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist"
+	passwordsPlist  = "System/Applications/Passwords.app/Contents/Info.plist"
+	csrutilStatus   = "/usr/bin/csrutil status"
+)
+
+// withBuiltInTools gives the recorded Mac the tools of macOS 15: both copies of XProtect, System
+// Integrity Protection on, and the Passwords app.
+func withBuiltInTools(m *recordedMac) {
+	m.files[xprotectPrimary] = plist(`<key>CFBundleIdentifier</key><string>com.apple.XProtect</string><key>CFBundleShortVersionString</key><string>5276</string>`)
+	m.files[xprotectLegacy] = plist(`<key>CFBundleIdentifier</key><string>com.apple.XProtect</string><key>CFBundleShortVersionString</key><string>5272</string>`)
+	m.files[passwordsPlist] = app("com.apple.Passwords")
+	m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: enabled.\n")}}
+}
+
+// withoutListedApps keeps the folders that the search reads, with no listed app in them.
+func withoutListedApps(m *recordedMac) {
+	delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
+	delete(m.files, "Library/Application Support/Microsoft/Defender.app/Contents/Info.plist")
+	m.files["Library/Application Support/Microsoft/Office.app/Contents/Info.plist"] = app("com.microsoft.Office")
+}
+
+func TestXProtectOn(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(m *recordedMac)
+		want   *bool
+	}{
+		{"both copies with the protection on", func(*recordedMac) {}, boolOf(true)},
+		{"only the copy of macOS 13 and 14", func(m *recordedMac) {
+			delete(m.files, xprotectPrimary)
+		}, boolOf(true)},
+		{"only the copy that macOS 15 prefers", func(m *recordedMac) {
+			delete(m.files, xprotectLegacy)
+		}, boolOf(true)},
+		{"an unreadable preferred copy falls back to the other", func(m *recordedMac) {
+			m.unreadable["/"+xprotectPrimary] = true
+		}, boolOf(true)},
+		{"no bundle is off", func(m *recordedMac) {
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+		}, boolOf(false)},
+		{"a bundle with another ID is not XProtect", func(m *recordedMac) {
+			delete(m.files, xprotectPrimary)
+			m.files[xprotectLegacy] = app("com.apple.XProtectFramework.XProtect")
+		}, boolOf(false)},
+		{"no bundle found and one unreadable is null", func(m *recordedMac) {
+			delete(m.files, xprotectLegacy)
+			m.unreadable["/"+xprotectPrimary] = true
+		}, nil},
+		{"the protection off is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
+		}, nil},
+		{"csrutil with no output is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{}
+		}, nil},
+		{"another ID in the preferred copy and an unreadable other copy is null", func(m *recordedMac) {
+			m.files[xprotectPrimary] = app("com.apple.XProtectFramework.XProtect")
+			m.unreadable["/"+xprotectLegacy] = true
+		}, nil},
+		{"a custom configuration is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: unknown (Custom Configuration).\n\nConfiguration:\n\tApple Internal: disabled\n")}}
+		}, nil},
+		{"another first line is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("\nSystem Integrity Protection status: enabled.\n")}}
+		}, nil},
+		{"csrutil that exits 1 is null", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: enabled.\n"), exit: 1}}
+		}, nil},
+		{"csrutil that does not run is null", func(m *recordedMac) {
+			delete(m.commands, csrutilStatus)
+		}, nil},
+		{"no bundle needs no csrutil", func(m *recordedMac) {
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+			delete(m.commands, csrutilStatus)
+		}, boolOf(false)},
+	}
+	for _, c := range cases {
+		m := newRecordedMac()
+		withBuiltInTools(m)
+		c.change(m)
+		if got := xprotectOn(context.Background(), m); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A Mac with only the tools of macOS 15 and later reads antivirus and a password manager.
+func TestReadsOfAMacWithOnlyBuiltInTools(t *testing.T) {
+	m := newRecordedMac()
+	withBuiltInTools(m)
+	withoutListedApps(m)
+	got := readValues(context.Background(), m, Input{Person: "501"})
+	if !reflect.DeepEqual(got.Antivirus, boolOf(true)) || !reflect.DeepEqual(got.PasswordManager, boolOf(true)) {
+		t.Errorf("antivirus %v, password manager %v, want both true", got.Antivirus, got.PasswordManager)
+	}
+}
+
+// A binary Info.plist of a built-in tool is converted.
+func TestBinaryBuiltInToolsAreFound(t *testing.T) {
+	m := newRecordedMac()
+	withoutListedApps(m)
+	m.files[passwordsPlist] = &fstest.MapFile{Data: []byte("bplist00 com.apple.Passwords")}
+	converted := &convertingMac{recordedMac: m, xml: map[string][]byte{
+		"bplist00 com.apple.Passwords": app("com.apple.Passwords").Data,
+	}}
+	if got := readValues(context.Background(), converted, Input{Person: "501"}).PasswordManager; !reflect.DeepEqual(got, boolOf(true)) {
+		t.Errorf("password manager %v, want true", got)
+	}
+	withBuiltInTools(m)
+	delete(m.files, xprotectPrimary)
+	m.files[xprotectLegacy] = &fstest.MapFile{Data: []byte("bplist00 com.apple.XProtect")}
+	converted.xml["bplist00 com.apple.XProtect"] = app("com.apple.XProtect").Data
+	if got := xprotectOn(context.Background(), converted); !reflect.DeepEqual(got, boolOf(true)) {
+		t.Errorf("XProtect %v, want true", got)
+	}
+}
+
+func TestBuiltInToolsJoinTheListedApps(t *testing.T) {
+	cases := []struct {
+		name                       string
+		change                     func(m *recordedMac)
+		antivirus, passwordManager *bool
+	}{
+		{"macOS 13 and 14: XProtect without the Passwords app", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, xprotectPrimary)
+			delete(m.files, passwordsPlist)
+		}, boolOf(true), boolOf(false)},
+		{"a listed app with XProtect off", func(m *recordedMac) {
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
+		}, boolOf(true), boolOf(true)},
+		{"no XProtect and no listed app is false", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+		}, boolOf(false), boolOf(true)},
+		{"an Endpoint Security extension with no XProtect and no listed app", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+			m.files[fsPath(systemExtensions)] = systemExtensionsDB(exampleVPN, exampleSecurity)
+			m.files[exampleSecurityApp] = app("com.example.security")
+		}, boolOf(true), boolOf(true)},
+		{"an unreadable db.plist with no XProtect and no listed app is null", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, xprotectPrimary)
+			delete(m.files, xprotectLegacy)
+			m.unreadable[systemExtensions] = true
+		}, nil, boolOf(true)},
+		{"XProtect on wins over an unreadable db.plist", func(m *recordedMac) {
+			withoutListedApps(m)
+			m.unreadable[systemExtensions] = true
+		}, boolOf(true), boolOf(true)},
+		{"XProtect with the protection off and no listed app is null", func(m *recordedMac) {
+			withoutListedApps(m)
+			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
+		}, nil, boolOf(true)},
+		{"an app in /Applications that claims the ID of the Passwords app is not it", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.files, passwordsPlist)
+			m.files["Applications/Passwords.app/Contents/Info.plist"] = app("com.apple.Passwords")
+		}, boolOf(true), boolOf(false)},
+		{"XProtect unread and no listed app is null", func(m *recordedMac) {
+			withoutListedApps(m)
+			delete(m.commands, csrutilStatus)
+		}, nil, boolOf(true)},
+		{"XProtect on wins over an unreadable search", func(m *recordedMac) {
+			m.unreadable["/Applications"] = true
+			m.unreadable["/Library/Application Support"] = true
+		}, boolOf(true), boolOf(true)},
+		{"an unreadable Passwords app and no listed app is null", func(m *recordedMac) {
+			withoutListedApps(m)
+			m.unreadable["/"+passwordsPlist] = true
+		}, boolOf(true), nil},
+		{"an unreadable Passwords app does not hide a listed app", func(m *recordedMac) {
+			m.unreadable["/"+passwordsPlist] = true
+		}, boolOf(true), boolOf(true)},
+		{"no Passwords app and an unreadable search is null", func(m *recordedMac) {
+			delete(m.files, passwordsPlist)
+			m.unreadable["/Applications"] = true
+		}, boolOf(true), nil},
+	}
+	for _, c := range cases {
+		m := newRecordedMac()
+		withBuiltInTools(m)
+		c.change(m)
+		got := readValues(context.Background(), m, Input{Person: "501"})
+		if !reflect.DeepEqual(got.Antivirus, c.antivirus) || !reflect.DeepEqual(got.PasswordManager, c.passwordManager) {
+			t.Errorf("%s: antivirus %v, password manager %v, want %v and %v", c.name, got.Antivirus, got.PasswordManager, c.antivirus, c.passwordManager)
+		}
+	}
 }

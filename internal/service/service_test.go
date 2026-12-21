@@ -66,6 +66,7 @@ func (v *memVault) Remove(item store.Item) error {
 // stubRegion answers each report with the status and body that the test sets.
 type stubRegion struct {
 	mu      sync.Mutex
+	paths   []string
 	reports []map[string]any
 	status  int
 	body    string
@@ -78,6 +79,7 @@ func (r *stubRegion) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	var fields map[string]any
 	text, _ := io.ReadAll(req.Body)
 	_ = json.Unmarshal(text, &fields)
+	r.paths = append(r.paths, req.URL.Path)
 	r.reports = append(r.reports, fields)
 	for k, v := range r.header {
 		w.Header().Set(k, v)
@@ -96,6 +98,17 @@ func (r *stubRegion) count() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.reports)
+}
+
+// calls gives the last part of the path of each call: reports or sign-out.
+func (r *stubRegion) calls() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var calls []string
+	for _, p := range r.paths {
+		calls = append(calls, p[strings.LastIndex(p, "/")+1:])
+	}
+	return calls
 }
 
 type world struct {
@@ -710,5 +723,190 @@ func TestRefusedTokenLogsItsCause(t *testing.T) {
 	}
 	if !strings.Contains(lines.String(), "cause=token_region") || strings.Contains(lines.String(), short[3:]) {
 		t.Errorf("log %q", lines.String())
+	}
+}
+
+const failingAnswer = `{"intervalHours":24,"latestVersion":"0.1.0","failingChecks":[{"checkId":"chk_2a3b4c5d6e7f8g","name":"Screen lock"}]}`
+
+// The failing checks of the last report answer reach the status, and leave with the token.
+func TestFailingChecksFollowTheLastAnswer(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	if got := w.service.Status().FailingChecks; got != nil {
+		t.Errorf("failing checks %v before any answer", got)
+	}
+	w.region.answer(200, failingAnswer)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	want := []region.FailingCheck{{CheckID: "chk_2a3b4c5d6e7f8g", Name: "Screen lock"}}
+	if got := w.service.Status().FailingChecks; !reflect.DeepEqual(got, want) {
+		t.Errorf("failing checks %v, want %v", got, want)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.FailingChecks, want) {
+		t.Errorf("stored %+v", saved)
+	}
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0","failingChecks":[]}`)
+	w.service.cycle(context.Background(), wakeRetry)
+	if got := w.service.Status().FailingChecks; got == nil || len(got) != 0 {
+		t.Errorf("failing checks %#v after all pass", got)
+	}
+	w.region.answer(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeRetry)
+	if got := w.service.Status().FailingChecks; got != nil {
+		t.Errorf("failing checks %v after the token was dropped", got)
+	}
+}
+
+// The token and the person values leave the store only after the region confirmed the sign-out. A
+// failed call keeps them and retries with the backoff.
+func TestSignOutDropsTheTokenOnlyAfterTheRegionConfirms(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.person = read.PersonValues{Read: true, PasswordManager: true}
+	w.service.cycle(context.Background(), wakeEnrolled)
+	if err := w.service.SignOut(console); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-w.service.signOutAsked:
+	default:
+		t.Fatal("the sign-out did not wake the service")
+	}
+	if got := w.service.Status().State; got != channel.StateSigningOut {
+		t.Errorf("state %s after the request", got)
+	}
+	w.region.answer(503, `{"error":{"code":"unavailable","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeSignOut)
+	saved, _ := store.New(w.vault).Enrollment()
+	if saved == nil || saved.DeviceToken != token || !saved.SigningOut || !saved.PersonValues.PasswordManager {
+		t.Fatalf("a failed sign-out left %+v", saved)
+	}
+	if got := w.service.Status().State; got != channel.StateSigningOut {
+		t.Errorf("state %s after a failed sign-out", got)
+	}
+	if _, cause := w.service.nextWake(); cause != wakeRetry || w.service.attempt != 1 {
+		t.Errorf("next wake %v, attempt %d, want a retry with the backoff", cause, w.service.attempt)
+	}
+	w.region.answer(200, `{"signedOutAt":"2026-12-15T10:00:00.000Z"}`)
+	w.service.cycle(context.Background(), wakeRetry)
+	if saved, _ := store.New(w.vault).Enrollment(); saved != nil {
+		t.Errorf("a confirmed sign-out left %+v", saved)
+	}
+	if got := w.service.Status(); got.State != channel.StateNeedsSignIn || got.OrganizationID != "" {
+		t.Errorf("status %+v after the sign-out", got)
+	}
+	w.now = w.now.Add(25 * time.Hour)
+	w.service.cycle(context.Background(), wakeTick)
+	if got := w.region.calls(); !reflect.DeepEqual(got, []string{"reports", "sign-out", "sign-out"}) {
+		t.Errorf("calls %v", got)
+	}
+}
+
+// Only the person who signed the device in can sign it out.
+func TestSignOutOnlyFromTheSignedInPerson(t *testing.T) {
+	w := newWorld(t)
+	if err := w.service.SignOut(console); err == nil {
+		t.Error("a sign-out passed before the sign-in")
+	}
+	w.enroll(t)
+	other := console
+	other.Account, other.ConsoleAccount = "502", "502"
+	for _, peer := range []channel.Peer{other, {}} {
+		if err := w.service.SignOut(peer); err == nil {
+			t.Errorf("peer %+v signed the device out", peer)
+		}
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.SigningOut {
+		t.Errorf("stored %+v", saved)
+	}
+	if got := w.service.Status().State; got != channel.StateReporting {
+		t.Errorf("state %s", got)
+	}
+}
+
+// A token that the region already ended by another cause, or whose device or organization is gone,
+// is dropped: there is no sign-out to wait for. Any other refusal keeps the token and retries.
+func TestSignOutRefusals(t *testing.T) {
+	for _, c := range []struct {
+		status  int
+		body    string
+		dropped bool
+	}{
+		{401, `{"error":{"code":"unauthenticated","requestId":"r"}}`, true},
+		{404, `{"error":{"code":"not_found","requestId":"r"}}`, true},
+		{403, `{"error":{"code":"origin_refused","requestId":"r"}}`, false},
+		{421, `{"error":{"code":"wrong_region","requestId":"r"}}`, false},
+		{429, `{"error":{"code":"rate_limited","requestId":"r"}}`, false},
+	} {
+		w := newWorld(t)
+		w.enroll(t)
+		if err := w.service.SignOut(console); err != nil {
+			t.Fatal(err)
+		}
+		w.region.answer(c.status, c.body)
+		w.service.cycle(context.Background(), wakeSignOut)
+		saved, _ := store.New(w.vault).Enrollment()
+		if (saved == nil) != c.dropped {
+			t.Errorf("%d: stored %+v", c.status, saved)
+		}
+		want := channel.StateSigningOut
+		if c.dropped {
+			want = channel.StateNeedsSignIn
+		}
+		if got := w.service.Status().State; got != want {
+			t.Errorf("%d: state %s, want %s", c.status, got, want)
+		}
+	}
+}
+
+// A sign-out that the region has not confirmed goes on after a restart of the service.
+func TestSignOutOutlivesARestart(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	if err := w.service.SignOut(console); err != nil {
+		t.Fatal(err)
+	}
+	restarted, err := New(w.service.Input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := restarted.Status().State; got != channel.StateSigningOut {
+		t.Errorf("state %s after a restart", got)
+	}
+	select {
+	case <-restarted.signOutAsked:
+	default:
+		t.Error("the restart did not wake the sign-out")
+	}
+}
+
+// A report answer that arrives after the request to sign out keeps the request.
+func TestReportDuringASignOut(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	before := *w.service.enrollment
+	if err := w.service.SignOut(console); err != nil {
+		t.Fatal(err)
+	}
+	w.service.accepted(before)
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !saved.SigningOut || w.service.Status().State != channel.StateSigningOut {
+		t.Errorf("the report answer dropped the sign-out: %+v", saved)
+	}
+}
+
+// The service reports with no menu at all, as after a quit of the menu: from the token it loaded
+// at its start, at each due tick, with no request on the local channel.
+func TestReportsWithNoMenu(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	restarted, err := New(w.service.Input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		w.now = w.now.Add(25 * time.Hour)
+		restarted.cycle(context.Background(), wakeTick)
+	}
+	if got := w.region.calls(); !reflect.DeepEqual(got, []string{"reports", "reports", "reports"}) {
+		t.Errorf("calls %v with no menu", got)
 	}
 }

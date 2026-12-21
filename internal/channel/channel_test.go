@@ -130,7 +130,9 @@ type fakeHandler struct {
 	stored []TokenRequest
 	signed []SignRequest
 	locks  []keptLock
-	block  chan struct{}
+	// signOuts are the accounts of the peers that asked to sign out.
+	signOuts []string
+	block    chan struct{}
 }
 
 type keptLock struct {
@@ -165,6 +167,13 @@ func (h *fakeHandler) KeepSessionLock(peer Peer, lock read.SessionLock) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.locks = append(h.locks, keptLock{account: peer.Account, lock: lock})
+	return nil
+}
+
+func (h *fakeHandler) SignOut(peer Peer) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.signOuts = append(h.signOuts, peer.Account)
 	return nil
 }
 
@@ -347,5 +356,26 @@ func TestSessionLockCarriesThePeerAccount(t *testing.T) {
 	}
 	if len(handler.locks) != 1 {
 		t.Error("a rejected peer reached the handler")
+	}
+}
+
+// A sign-out reaches the handler with the account of the admitted peer, so the service can refuse
+// anyone but the person who signed the device in. A peer of another account reaches no handler.
+func TestSignOutCarriesThePeerAccount(t *testing.T) {
+	handler := &fakeHandler{}
+	ln := startServer(t, handler)
+	if answer, raw := exchange(t, ln.dial(admitted), `{"kind":"signOut"}`); !answer.SigningOut || answer.Error != "" {
+		t.Fatalf("answer %s", raw)
+	}
+	other := admitted
+	other.Account = "502"
+	if answer, _ := exchange(t, ln.dial(other), `{"kind":"signOut"}`); answer.Error != ErrorPeerRejected || answer.SigningOut {
+		t.Errorf("a peer of another account got %+v", answer)
+	}
+	if answer, _ := exchange(t, ln.dial(admitted), `{"kind":"signOut","token":{"deviceToken":"x"}}`); answer.Error != ErrorBadRequest {
+		t.Errorf("a sign-out with a body got %+v", answer)
+	}
+	if len(handler.signOuts) != 1 || handler.signOuts[0] != admitted.Account {
+		t.Errorf("sign-outs %v", handler.signOuts)
 	}
 }

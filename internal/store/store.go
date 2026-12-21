@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/read"
+	"github.com/kloudmate/trustorbit-device-agent/internal/region"
 )
 
 // Item names one secret of the store.
@@ -61,6 +62,11 @@ type Enrollment struct {
 	LatestVersion string            `json:"latestVersion"`
 	LastReportAt  time.Time         `json:"lastReportAt"`
 	LastReadsKey  string            `json:"lastReadsKey"`
+	// FailingChecks are those of the last report answer, nil when it named none.
+	FailingChecks []region.FailingCheck `json:"failingChecks"`
+	// SigningOut says that the person asked to sign out and the region has not confirmed it yet. The
+	// token stays until it does, also over a restart.
+	SigningOut bool `json:"signingOut,omitempty"`
 }
 
 // Identity is what the service keeps for the life of the install.
@@ -96,7 +102,8 @@ func (s *Store) SaveEnrollment(e Enrollment) error {
 	return s.save(ItemDeviceToken, e)
 }
 
-// DropEnrollment removes the device token, after the region refused it.
+// DropEnrollment removes the device token with the values of its person, after the region refused
+// it or confirmed its sign-out.
 func (s *Store) DropEnrollment() error {
 	return s.remove(ItemDeviceToken)
 }

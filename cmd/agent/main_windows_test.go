@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"image/png"
+	"os"
+	"strings"
 	"testing"
 )
 
@@ -102,4 +104,22 @@ func TestTrayIcon(t *testing.T) {
 			t.Errorf("dark taskbar %v: the icon draws nothing", dark)
 		}
 	}
+}
+
+// notify finds the icon of the menu by the window class and the icon ID of this version of
+// fyne.io/systray. A new version needs both checked again in its source.
+func TestNotifyKnowsTheTrayVersion(t *testing.T) {
+	mod, err := os.ReadFile("../../go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(string(mod), "\n") {
+		if fields := strings.Fields(line); len(fields) >= 2 && fields[0] == "fyne.io/systray" {
+			if fields[1] != "v1.12.2" {
+				t.Errorf("fyne.io/systray is %s: check trayWindowClass and trayIconID against its source", fields[1])
+			}
+			return
+		}
+	}
+	t.Error("go.mod names no fyne.io/systray")
 }
