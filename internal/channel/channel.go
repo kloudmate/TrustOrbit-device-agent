@@ -103,7 +103,6 @@ type Status struct {
 	DeviceName          string `json:"deviceName"`
 	OrganizationID      string `json:"organizationId"`
 	OrganizationName    string `json:"organizationName"`
-	LastReportAt        string `json:"lastReportAt"`
 	UpdateAvailable     bool   `json:"updateAvailable"`
 	LatestVersion       string `json:"latestVersion"`
 	// FailingChecks are those of the last report answer: null when it named none, empty when all

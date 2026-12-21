@@ -21,9 +21,10 @@ A report holds only these fields. Their schema is `schema/report-v1.json`, versi
 
 ## What the region sends back
 
-The answer to a report holds data only, never a command: the report interval, the latest version of the agent, and the failing checks. Each failing check is a built-in check of TrustOrbit, with its ID and its short name, such as "Screen lock". The menu shows them in one line, "All checks pass" or "2 checks failing: Disk encryption, Screen lock", and "Open Your devices" shows the details. When a check starts failing, the agent shows one notification that names only the check: none while it stays failing, none when it passes, and none for checks that already failed before a sign-in.
+The answer to a report holds data only, never a command: the report interval, the latest version of the agent, and the failing checks. Each failing check is a built-in check of TrustOrbit, with its ID and its short name, such as "Screen lock". The menu counts them in one line, such as "2 checks failing", and "Your devices" in TrustOrbit shows each one with its reason. When a check starts failing, the agent shows one notification that names only the check: none while it stays failing, none when it passes, and none for checks that already failed before a sign-in.
 
-## Sign out and quit
+## Check now, sign out and quit
 
-- **Sign out** asks to confirm. The service then tells TrustOrbit, which ends the device token and shows "Signed out by the person", with the time, to the person and to the Owners and Admins. Only after TrustOrbit confirms does the service delete the token and the kept values of the person. Until then the menu says "Signing out…", and the service tries again when TrustOrbit cannot be reached. The device then sends nothing until a person signs it in again.
+- **Check now** makes the service read the device and send a report at once, with the fields of this list only, even when no value changed. The service takes at most one each minute, and a wait that TrustOrbit asked for still holds. Only the person who signed the device in can ask for it.
+- **Sign out** asks to confirm. The service then tells TrustOrbit, which ends the device token and shows "Signed out by the person", with the time, to the person and to the Owners and Admins. Only after TrustOrbit confirms does the service delete the token and the kept values of the person. Until then the menu offers neither "Sign in" nor "Sign out", and the service tries again when TrustOrbit cannot be reached. The device then sends nothing until a person signs it in again.
 - **Quit** closes the menu until the next login. The service keeps reading and reporting.

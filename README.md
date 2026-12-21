@@ -34,7 +34,20 @@ A person signs in inside the agent, with single sign-on or an email code. The us
 
 Only the person at the console can sign in a device. On Windows, a Remote Desktop session cannot sign one in. Its token ends when the device moves to another person, when an Owner or Admin revokes it, when the person leaves the organization, or when the person signs out.
 
-The menu shows whether the device reports, and whether its checks pass, from the last answer of TrustOrbit. When a check starts failing, the agent shows one notification that names only the check. "Sign out" asks to confirm, and the service deletes the device token only after TrustOrbit has recorded the sign-out, which the Owners and Admins then see. "Quit" closes the menu until the next login: the service keeps reading and reporting.
+## The menu
+
+The menu is short, top to bottom:
+
+- **The problem line** shows only when something needs the person, and opens "Your devices". It names the first that applies, in this order: "Sign-in blocked", "Sign in needed", "Fix clock", "Offline", "Paused", and "1 check failing" or "2 checks failing". The failing checks come from the last answer of TrustOrbit, and "Your devices" shows each one with its reason.
+- **Check now** shows while the device is signed in. The service reads the device and sends a report at once, even when no value changed, so a fix shows without waiting for the hourly read. Only the person who signed the device in can ask for it. The service takes at most one Check now each minute, and a wait that TrustOrbit asked for still holds.
+- **My devices** opens "Your devices" in TrustOrbit.
+- **Update available** shows only when a newer version exists, and opens its download.
+- **Sign in** or **Sign out**. "Sign out" asks to confirm, and the service deletes the device token only after TrustOrbit has recorded the sign-out, which the Owners and Admins then see.
+- **Quit** closes the menu until the next login. The service keeps reading and reporting.
+
+The icon is a ring. It shows a "!" inside the ring whenever the problem line shows. On macOS both icons take the color of the menu bar. On Windows they are black on a light taskbar and white on a dark one.
+
+When a check starts failing, the agent shows one notification that names only the check. After a Check now, a sign-in or a sign-out, the menu reads the status again within seconds.
 
 ## Supported systems
 

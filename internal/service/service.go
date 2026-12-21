@@ -72,12 +72,9 @@ type Service struct {
 
 	mu         sync.Mutex
 	enrollment *store.Enrollment
-	// droppedLastReportAt is the last accepted report of a dropped token. The menu shows it until the
-	// next sign-in. It is kept in memory only, so a restart before that sign-in shows none.
-	droppedLastReportAt time.Time
-	state               string
-	attempt             int
-	retryAt             time.Time
+	state      string
+	attempt    int
+	retryAt    time.Time
 	// holdUntil keeps each report back until the wait that the region asked for has passed.
 	holdUntil time.Time
 	// checkedAt is the time of the last Check now that the service took.
@@ -336,7 +333,6 @@ func (s *Service) dropToken(token, cause string) {
 	if err := s.Store.DropEnrollment(); err != nil {
 		s.Logger.Error("device token not removed", "cause", "store")
 	}
-	s.droppedLastReportAt = s.enrollment.LastReportAt
 	s.enrollment = nil
 	s.state = channel.StateNeedsSignIn
 	s.clearRetry()
@@ -399,7 +395,6 @@ func (s *Service) Status() channel.Status {
 		PublicKey:           base64.RawURLEncoding.EncodeToString(s.Identity.PrivateKey.Public().(ed25519.PublicKey)),
 		DefaultName:         s.DefaultName,
 	}
-	lastReportAt := s.droppedLastReportAt
 	if e := s.enrollment; e != nil {
 		status.DeviceName = e.DeviceName
 		status.OrganizationID = e.OrganizationID
@@ -407,13 +402,9 @@ func (s *Service) Status() channel.Status {
 		status.LatestVersion = e.LatestVersion
 		status.UpdateAvailable = report.Newer(e.LatestVersion, report.AgentVersion)
 		status.FailingChecks = e.FailingChecks
-		lastReportAt = e.LastReportAt
 		if e.SigningOut {
 			status.State = channel.StateSigningOut
 		}
-	}
-	if !lastReportAt.IsZero() {
-		status.LastReportAt = lastReportAt.UTC().Format(time.RFC3339)
 	}
 	return status
 }

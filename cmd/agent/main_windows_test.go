@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/menu"
 )
 
 // ShellExecute runs files and programs too, so the user part opens only web addresses.
@@ -61,10 +63,13 @@ func TestTaskbarTheme(t *testing.T) {
 	}
 }
 
-// The icon is black on a light taskbar and white on a dark one, and the icon file holds the PNG.
+// Each icon is black on a light taskbar and white on a dark one, and the icon file holds the PNG.
 func TestTrayIcon(t *testing.T) {
-	icon := trayIcon()
-	for _, dark := range []bool{false, true} {
+	for _, c := range []struct {
+		icon menu.Icon
+		dark bool
+	}{{menu.IconPlain, false}, {menu.IconPlain, true}, {menu.IconWarning, false}, {menu.IconWarning, true}} {
+		icon, dark := c.icon.PNG(), c.dark
 		ico := trayICO(icon, dark)
 		var header [3]uint16
 		if err := binary.Read(bytes.NewReader(ico), binary.LittleEndian, &header); err != nil {
