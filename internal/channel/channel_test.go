@@ -272,6 +272,12 @@ func (l *lockedLog) Write(b []byte) (int, error) {
 	return l.text.Write(b)
 }
 
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
 func (l *lockedLog) count(s string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -308,7 +314,7 @@ func TestRejectedPeerThatRetriesLogsOnce(t *testing.T) {
 		}
 	}
 	if got := rejectedLines(); got != 1 {
-		t.Fatalf("three refusals of one tray logged %d lines:\n%s", got, log.text.String())
+		t.Fatalf("three refusals of one tray logged %d lines:\n%s", got, log)
 	}
 	restarted := other
 	restarted.Process = 8
@@ -322,6 +328,13 @@ func TestRejectedPeerThatRetriesLogsOnce(t *testing.T) {
 	exchange(t, ln.dial(moved), `{"kind":"status"}`)
 	if got := rejectedLines(); got != 3 {
 		t.Errorf("a change of cause logged %d lines in all, want 3", got)
+	}
+	admittedLater := other
+	admittedLater.ConsoleAccount = other.Account
+	exchange(t, ln.dial(admittedLater), `{"kind":"status"}`)
+	exchange(t, ln.dial(moved), `{"kind":"status"}`)
+	if got := rejectedLines(); got != 4 {
+		t.Errorf("a refusal after an admit logged %d lines in all, want 4", got)
 	}
 	if got := log.count("level=WARN"); got != 0 {
 		t.Errorf("a refusal logged %d warnings", got)

@@ -309,6 +309,7 @@ const maxRejectedPeers = 64
 
 // rejections keeps the last refusal of each peer, so a peer that retries the same refused request
 // each minute logs once, and again only when its cause changes. The refusal itself never changes.
+// A peer is one process on Windows. On macOS, which gives no process ID, it is one account.
 type rejections struct {
 	mu    sync.Mutex
 	cause map[rejectedPeer]string
