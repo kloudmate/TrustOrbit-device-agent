@@ -37,6 +37,10 @@ const (
 	KindSessionLock = "sessionLock"
 	// KindSignOut asks the service to sign the device out. Only the person who signed it in can.
 	KindSignOut = "signOut"
+	// KindCheckNow asks the service to read the device and report at once. Only the person who
+	// signed it in can, and the service ignores one past its bounds. On macOS it carries the screen
+	// lock of the session, read at the click.
+	KindCheckNow = "checkNow"
 )
 
 // The refusals of the service. None of them says why a peer was rejected.
@@ -66,11 +70,18 @@ func (r *Refusal) Error() string {
 	return "the service refused: " + r.Code
 }
 
+// Rejected tells whether the service answered and refused the peer, as it refuses each user part
+// that is not of the person at the console. Any other failure means the service did not answer.
+func Rejected(err error) bool {
+	var refusal *Refusal
+	return errors.As(err, &refusal) && refusal.Code == ErrorPeerRejected
+}
+
 type Request struct {
 	Kind  string        `json:"kind"`
 	Sign  *SignRequest  `json:"sign,omitempty"`
 	Token *TokenRequest `json:"token,omitempty"`
-	// SessionLock goes with KindSessionLock.
+	// SessionLock goes with KindSessionLock, and may go with KindCheckNow.
 	SessionLock *read.SessionLock `json:"sessionLock,omitempty"`
 }
 
@@ -90,6 +101,9 @@ type TokenRequest struct {
 	DeviceName       string `json:"deviceName"`
 	IntervalHours    int    `json:"intervalHours"`
 	LatestVersion    string `json:"latestVersion"`
+	// SessionLock is the screen lock that the user part read in its session at the hand-off, on
+	// macOS, so the first report already holds it.
+	SessionLock *read.SessionLock `json:"sessionLock,omitempty"`
 }
 
 type Status struct {
@@ -100,7 +114,6 @@ type Status struct {
 	DeviceName          string `json:"deviceName"`
 	OrganizationID      string `json:"organizationId"`
 	OrganizationName    string `json:"organizationName"`
-	LastReportAt        string `json:"lastReportAt"`
 	UpdateAvailable     bool   `json:"updateAvailable"`
 	LatestVersion       string `json:"latestVersion"`
 	// FailingChecks are those of the last report answer: null when it named none, empty when all
@@ -117,6 +130,8 @@ type Answer struct {
 	Kept      bool    `json:"kept,omitempty"`
 	// SigningOut says that the service took the request to sign out. The region confirms it later.
 	SigningOut bool `json:"signingOut,omitempty"`
+	// Checking says that the service answered the Check now. It reports only when it was ready.
+	Checking bool `json:"checking,omitempty"`
 }
 
 // Peer is what the system says about the process at the other end of a connection. The process
@@ -199,6 +214,10 @@ type Handler interface {
 	// SignOut starts the sign-out of the device. It refuses a peer that is not the person who signed
 	// the device in.
 	SignOut(peer Peer) error
+	// CheckNow wakes the service to read the device and report, even with no changed value, with the
+	// screen lock of the session when the peer sent one. It refuses a peer that is not the person who
+	// signed the device in.
+	CheckNow(peer Peer, lock *read.SessionLock) error
 }
 
 type ServeInput struct {
@@ -313,6 +332,11 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput, rejected *rejectio
 			return Answer{Error: ErrorBadRequest}
 		}
 		return Answer{SigningOut: true}
+	case KindCheckNow:
+		if err := in.Handler.CheckNow(peer, req.SessionLock); err != nil {
+			return Answer{Error: ErrorBadRequest}
+		}
+		return Answer{Checking: true}
 	}
 	return Answer{Error: ErrorBadRequest}
 }
@@ -378,10 +402,14 @@ func ReadLine(reader *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// wellFormed tells whether the request carries the one body of its kind and no other.
+// wellFormed tells whether the request carries the one body of its kind and no other. A Check now
+// may carry a session lock.
 func (r Request) wellFormed() bool {
 	bodies := map[string]bool{KindSign: r.Sign != nil, KindToken: r.Token != nil, KindSessionLock: r.SessionLock != nil}
 	for kind, set := range bodies {
+		if kind == KindSessionLock && r.Kind == KindCheckNow {
+			continue
+		}
 		if set != (kind == r.Kind) {
 			return false
 		}
