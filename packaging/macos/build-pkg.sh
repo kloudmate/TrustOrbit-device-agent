@@ -13,9 +13,14 @@
 set -eu
 
 : "${VERSION:?set VERSION}" "${API_ORIGIN:?set API_ORIGIN}" "${APP_ORIGIN:?set APP_ORIGIN}"
+# The case refuses a line break, so grep sees one line.
 case "$VERSION" in
-*[!0-9.]* | "") echo "VERSION must be digits and dots" >&2; exit 1 ;;
+*[!0-9.]* | "") echo "VERSION must be three numbers of 1 to 4 digits, such as 0.1.0" >&2; exit 1 ;;
 esac
+if ! printf '%s\n' "$VERSION" | /usr/bin/grep -Eq '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$'; then
+	echo "VERSION must be three numbers of 1 to 4 digits, such as 0.1.0" >&2
+	exit 1
+fi
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 HERE="$ROOT/packaging/macos"

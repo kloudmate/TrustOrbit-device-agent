@@ -86,7 +86,9 @@ type BuildInput struct {
 	Reads        Reads
 }
 
-var versionPattern = regexp.MustCompile(`^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
+// The region accepts this version rule only. The build scripts and the README hold the same text,
+// so a build cannot carry a version that the region refuses.
+var versionPattern = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
 
 const maxLockMinutes = 1440
 
