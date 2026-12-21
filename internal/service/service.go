@@ -34,6 +34,11 @@ const (
 	// checkNowGap is the least time between two Check now requests that the service takes. A
 	// request within it changes nothing, so a person or a peer cannot flood the region.
 	checkNowGap = time.Minute
+	// The region takes at most 12 reports of a device in its window of one hour. The service takes a
+	// Check now only while fewer than checkNowBudget reports went out in the last hour, so the ticks,
+	// the changes and a sign-in keep room under that limit.
+	checkNowBudget = 10
+	reportWindow   = time.Hour
 )
 
 // The reasons that the service wakes up.
@@ -98,6 +103,9 @@ func New(in Input) (*Service, error) {
 	s.state = channel.StateNeedsSignIn
 	if enrollment != nil {
 		s.state = channel.StateReporting
+	}
+	if enrollment != nil && enrollment.HoldUntil.After(in.Now()) {
+		s.holdUntil, s.retryAt = enrollment.HoldUntil, enrollment.HoldUntil
 	}
 	if enrollment != nil && enrollment.SigningOut {
 		s.signOutAsked <- struct{}{}
@@ -225,6 +233,7 @@ func (s *Service) send(ctx context.Context, enrollment store.Enrollment, built r
 		s.dropToken(sent, "token_region")
 		return
 	}
+	s.noteReport(sent)
 	answer, err := s.Client.SendReport(ctx, region.ReportInput{
 		Region:         target,
 		DeviceToken:    sent,
@@ -304,16 +313,46 @@ func (s *Service) clearRetry() {
 	s.holdUntil = time.Time{}
 }
 
+// noteReport keeps the time of a report that goes out, with those of the last hour.
+func (s *Service) noteReport(token string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.current(token) {
+		return
+	}
+	now := s.Now()
+	kept := *s.enrollment
+	kept.RecentReports = append(recentReports(kept.RecentReports, now), now)
+	if err := s.Store.SaveEnrollment(kept); err != nil {
+		s.Logger.Error("report time not stored", "cause", "store")
+	}
+	s.enrollment = &kept
+}
+
+// recentReports gives the times within the report window before now. A time after now, as after a
+// change of the clock, stays, so the budget never grows by a clock change.
+func recentReports(times []time.Time, now time.Time) []time.Time {
+	var recent []time.Time
+	for _, at := range times {
+		if now.Sub(at) < reportWindow {
+			recent = append(recent, at)
+		}
+	}
+	return recent
+}
+
 func (s *Service) accepted(e store.Enrollment) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.current(e.DeviceToken) {
 		return
 	}
-	// The session lock and the request to sign out can arrive over the channel while the report is
-	// on its way.
+	// The session lock, the request to sign out and the time of this report can change over the
+	// channel or before the call while the report is on its way.
 	e.SessionLock = s.enrollment.SessionLock
 	e.SigningOut = s.enrollment.SigningOut
+	e.RecentReports = s.enrollment.RecentReports
+	e.HoldUntil = time.Time{}
 	if err := s.Store.SaveEnrollment(e); err != nil {
 		s.Logger.Error("report progress not stored", "cause", "store")
 	}
@@ -374,10 +413,19 @@ func (s *Service) retry(in retryInput) {
 		wait = region.Backoff(s.attempt)
 		s.attempt++
 	}
-	s.state = channel.StateOffline
 	s.retryAt = s.Now().Add(wait)
-	if in.hold {
+	if !in.hold {
+		s.state = channel.StateOffline
+	} else {
+		// The region answered, so the device is not offline: it only waits.
+		s.state = channel.StateReporting
 		s.holdUntil = s.retryAt
+		kept := *s.enrollment
+		kept.HoldUntil = s.holdUntil
+		if err := s.Store.SaveEnrollment(kept); err != nil {
+			s.Logger.Error("region wait not stored", "cause", "store")
+		}
+		s.enrollment = &kept
 	}
 	s.Logger.Warn(in.event, "cause", in.cause, "retry_in_seconds", int(wait.Seconds()))
 }
@@ -402,6 +450,7 @@ func (s *Service) Status() channel.Status {
 		status.LatestVersion = e.LatestVersion
 		status.UpdateAvailable = report.Newer(e.LatestVersion, report.AgentVersion)
 		status.FailingChecks = e.FailingChecks
+		status.CheckNowReady = s.checkNowReady() == nil
 		if e.SigningOut {
 			status.State = channel.StateSigningOut
 		}
@@ -475,21 +524,32 @@ func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) erro
 		return errors.New("no person signed the device in")
 	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
 		return errors.New("the peer is not the person who signed the device in")
-	case reflect.DeepEqual(s.enrollment.SessionLock, &lock):
-		return nil
 	}
-	kept := *s.enrollment
-	kept.SessionLock = &lock
-	if err := s.Store.SaveEnrollment(kept); err != nil {
-		s.Logger.Error("session lock not stored", "cause", "store")
+	changed, err := s.keepLock(lock)
+	if err != nil || !changed {
 		return err
 	}
-	s.enrollment = &kept
 	select {
 	case s.sessionChanged <- struct{}{}:
 	default:
 	}
 	return nil
+}
+
+// keepLock stores a new screen lock of the session. The caller holds the lock of the service and
+// has checked the peer.
+func (s *Service) keepLock(lock read.SessionLock) (bool, error) {
+	if reflect.DeepEqual(s.enrollment.SessionLock, &lock) {
+		return false, nil
+	}
+	kept := *s.enrollment
+	kept.SessionLock = &lock
+	if err := s.Store.SaveEnrollment(kept); err != nil {
+		s.Logger.Error("session lock not stored", "cause", "store")
+		return false, err
+	}
+	s.enrollment = &kept
+	return true, nil
 }
 
 // SignOut keeps the request of the person who signed the device in to sign it out, and wakes the
@@ -526,9 +586,12 @@ func (s *Service) SignOut(peer channel.Peer) error {
 }
 
 // CheckNow wakes the service to read the device and report, at the request of the person who signed
-// it in. It takes at most one request each minute: another within the minute changes nothing. A
-// Check now within a wait that the region asked for sends nothing, and is not kept for its end.
-func (s *Service) CheckNow(peer channel.Peer) error {
+// it in, with the screen lock that the user part just read in its session, if any. The service takes
+// a Check now only when checkNowReady allows it: another changes nothing.
+func (s *Service) CheckNow(peer channel.Peer, lock *read.SessionLock) error {
+	if lock != nil && !lock.Valid() {
+		return errors.New("session lock off its bounds")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	switch {
@@ -540,15 +603,38 @@ func (s *Service) CheckNow(peer channel.Peer) error {
 	case s.enrollment.SigningOut:
 		return errors.New("the device is signing out")
 	}
-	now := s.Now()
-	if since := now.Sub(s.checkedAt); !s.checkedAt.IsZero() && since >= 0 && since < checkNowGap {
+	if err := s.checkNowReady(); err != nil {
+		s.Logger.Info("check now not taken", "cause", err.Error())
 		return nil
 	}
-	s.checkedAt = now
+	if lock != nil {
+		if _, err := s.keepLock(*lock); err != nil {
+			return err
+		}
+	}
+	s.checkedAt = s.Now()
 	s.Logger.Info("check now asked")
 	select {
 	case s.checkAsked <- struct{}{}:
 	default:
+	}
+	return nil
+}
+
+// checkNowReady tells why the service would not take a Check now: no sign-in, a sign-out, a wait
+// that the region asked for, a Check now within the last minute, or the reports of the last hour.
+// The caller holds the lock of the service.
+func (s *Service) checkNowReady() error {
+	now := s.Now()
+	switch {
+	case s.enrollment == nil || s.enrollment.SigningOut:
+		return errors.New("signed_out")
+	case now.Before(s.holdUntil):
+		return errors.New("region_wait")
+	case !s.checkedAt.IsZero() && now.Sub(s.checkedAt) >= 0 && now.Sub(s.checkedAt) < checkNowGap:
+		return errors.New("last_minute")
+	case len(recentReports(s.enrollment.RecentReports, now)) >= checkNowBudget:
+		return errors.New("report_budget")
 	}
 	return nil
 }

@@ -314,7 +314,7 @@ func TestOtherRefusalsKeepTheToken(t *testing.T) {
 		{403, `{"error":{"code":"denied","requestId":"r"}}`, nil, channel.StatePaused, false},
 		{404, `{"error":{"code":"not_found","requestId":"r"}}`, nil, channel.StatePaused, false},
 		{409, `{"error":{"code":"refused","requestId":"r","reason":"clock"}}`, nil, channel.StateClock, false},
-		{429, `{"error":{"code":"too_many_reports","requestId":"r"}}`, map[string]string{"Retry-After": "300"}, channel.StateOffline, true},
+		{429, `{"error":{"code":"too_many_reports","requestId":"r"}}`, map[string]string{"Retry-After": "300"}, channel.StateReporting, true},
 		{500, `{"error":{"code":"internal","requestId":"r"}}`, nil, channel.StateOffline, true},
 		{400, `{"error":{"code":"invalid_input","requestId":"r"}}`, nil, channel.StateOffline, true},
 	}
@@ -907,7 +907,7 @@ func TestCheckNowReportsWithNoChange(t *testing.T) {
 	if w.region.count() != 1 {
 		t.Fatalf("%d reports with unchanged reads, want 1", w.region.count())
 	}
-	if err := w.service.CheckNow(console); err != nil {
+	if err := w.service.CheckNow(console, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !checkAsked(w.service) {
@@ -924,12 +924,12 @@ func TestCheckNowReportsWithNoChange(t *testing.T) {
 func TestCheckNowOnceAMinute(t *testing.T) {
 	w := newWorld(t)
 	w.enroll(t)
-	if err := w.service.CheckNow(console); err != nil || !checkAsked(w.service) {
+	if err := w.service.CheckNow(console, nil); err != nil || !checkAsked(w.service) {
 		t.Fatalf("first Check now: %v", err)
 	}
 	for _, after := range []time.Duration{0, 30 * time.Second, 59 * time.Second} {
 		w.now = w.now.Add(after - (w.now.Sub(w.service.checkedAt)))
-		if err := w.service.CheckNow(console); err != nil {
+		if err := w.service.CheckNow(console, nil); err != nil {
 			t.Fatal(err)
 		}
 		if checkAsked(w.service) {
@@ -937,7 +937,7 @@ func TestCheckNowOnceAMinute(t *testing.T) {
 		}
 	}
 	w.now = w.service.checkedAt.Add(time.Minute)
-	if err := w.service.CheckNow(console); err != nil || !checkAsked(w.service) {
+	if err := w.service.CheckNow(console, nil); err != nil || !checkAsked(w.service) {
 		t.Errorf("a Check now a minute later was not taken: %v", err)
 	}
 }
@@ -946,7 +946,7 @@ func TestCheckNowOnceAMinute(t *testing.T) {
 // out.
 func TestCheckNowRefusals(t *testing.T) {
 	w := newWorld(t)
-	if err := w.service.CheckNow(console); err == nil {
+	if err := w.service.CheckNow(console, nil); err == nil {
 		t.Error("a Check now passed before the sign-in")
 	}
 	w.service.cycle(context.Background(), wakeCheck)
@@ -957,14 +957,14 @@ func TestCheckNowRefusals(t *testing.T) {
 	other := console
 	other.Account, other.ConsoleAccount = "502", "502"
 	for _, peer := range []channel.Peer{other, {}} {
-		if err := w.service.CheckNow(peer); err == nil {
+		if err := w.service.CheckNow(peer, nil); err == nil {
 			t.Errorf("peer %+v asked for a Check now", peer)
 		}
 	}
 	if err := w.service.SignOut(console); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.service.CheckNow(console); err == nil {
+	if err := w.service.CheckNow(console, nil); err == nil {
 		t.Error("a Check now passed during the sign-out")
 	}
 	if checkAsked(w.service) || !w.service.checkedAt.IsZero() {
@@ -981,7 +981,7 @@ func TestCheckNowKeepsTheRetryAfter(t *testing.T) {
 	w.service.cycle(context.Background(), wakeEnrolled)
 	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
 	w.now = w.now.Add(5 * time.Minute)
-	if err := w.service.CheckNow(console); err != nil {
+	if err := w.service.CheckNow(console, nil); err != nil {
 		t.Fatal(err)
 	}
 	w.service.cycle(context.Background(), wakeCheck)
@@ -1034,7 +1034,7 @@ func TestRunReportsAtOnceAfterCheckNow(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- w.service.Run(ctx) }()
-	if err := w.service.CheckNow(console); err != nil {
+	if err := w.service.CheckNow(console, nil); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -1047,5 +1047,131 @@ func TestRunReportsAtOnceAfterCheckNow(t *testing.T) {
 	}
 	if w.region.count() != 2 {
 		t.Errorf("%d reports after the Check now, want 2", w.region.count())
+	}
+}
+
+// A Check now keeps the screen lock that the user part read at the click, and its one report carries
+// it. It does not wake the service a second time for the new lock.
+func TestCheckNowCarriesTheSessionLock(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	off := false
+	lock := read.SessionLock{AskForPassword: &off}
+	if err := w.service.CheckNow(console, &lock); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.SessionLock, &lock) {
+		t.Fatalf("stored %+v", saved)
+	}
+	select {
+	case <-w.service.sessionChanged:
+		t.Error("the lock of a Check now woke the service again")
+	default:
+	}
+	if !checkAsked(w.service) {
+		t.Fatal("the Check now did not wake the service")
+	}
+	w.service.cycle(context.Background(), wakeCheck)
+	if w.region.count() != 2 || !reflect.DeepEqual(w.inputs[len(w.inputs)-1].Session, &lock) {
+		t.Errorf("%d reports, last read with %+v", w.region.count(), w.inputs[len(w.inputs)-1].Session)
+	}
+	bad := 2.5
+	if err := w.service.CheckNow(console, &read.SessionLock{IdleSeconds: &bad}); err == nil {
+		t.Error("a Check now took a lock off its bounds")
+	}
+}
+
+// The region takes at most 12 reports of a device in an hour. The service takes a Check now only
+// while fewer than 10 went out in the last hour, and says so in the status.
+func TestCheckNowKeepsUnderTheReportLimit(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	start := w.now
+	for i := range checkNowBudget {
+		w.now = start.Add(time.Duration(i) * 2 * time.Minute)
+		w.service.cycle(context.Background(), wakeRetry)
+	}
+	if w.region.count() != checkNowBudget {
+		t.Fatalf("%d reports", w.region.count())
+	}
+	w.now = w.now.Add(2 * time.Minute)
+	if w.service.Status().CheckNowReady {
+		t.Error("the status offers Check now at the budget")
+	}
+	if err := w.service.CheckNow(console, nil); err != nil || checkAsked(w.service) {
+		t.Errorf("a Check now at the budget was taken: %v", err)
+	}
+	w.now = start.Add(reportWindow)
+	if !w.service.Status().CheckNowReady {
+		t.Error("the first report of the hour still counts after an hour")
+	}
+	if err := w.service.CheckNow(console, nil); err != nil || !checkAsked(w.service) {
+		t.Errorf("a Check now under the budget was not taken: %v", err)
+	}
+	if w.service.Status().CheckNowReady {
+		t.Error("the status offers Check now within a minute of the last one")
+	}
+}
+
+// A wait of the region is not offline, and Check now waits for its end.
+func TestRegionWaitIsNotOffline(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.header = map[string]string{"Retry-After": "1800"}
+	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	status := w.service.Status()
+	if status.State != channel.StateReporting || status.CheckNowReady {
+		t.Errorf("state %s, Check now ready %v within the wait", status.State, status.CheckNowReady)
+	}
+	w.now = w.now.Add(30 * time.Minute)
+	if !w.service.Status().CheckNowReady {
+		t.Error("Check now stays off after the wait")
+	}
+	w.region.answer(500, `{"error":{"code":"internal","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeRetry)
+	if got := w.service.Status().State; got != channel.StateOffline {
+		t.Errorf("state %s after a failed call", got)
+	}
+}
+
+// A restart keeps the wait of the region and the times of the reports of the last hour.
+func TestRegionWaitAndReportsOutliveARestart(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.region.header = map[string]string{"Retry-After": "1800"}
+	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+	w.now = w.now.Add(time.Minute)
+	w.service.cycle(context.Background(), wakeRetry)
+	end := w.now.Add(30 * time.Minute)
+	restarted, err := New(w.service.Input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restarted.holdUntil.Equal(end) || !restarted.retryAt.Equal(end) {
+		t.Fatalf("wait %v, retry %v after a restart, want %v", restarted.holdUntil, restarted.retryAt, end)
+	}
+	if got := len(restarted.enrollment.RecentReports); got != 2 {
+		t.Errorf("%d report times after a restart, want 2", got)
+	}
+	if err := restarted.CheckNow(console, nil); err != nil || checkAsked(restarted) {
+		t.Errorf("a Check now within the kept wait was taken: %v", err)
+	}
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+	restarted.cycle(context.Background(), wakeTick)
+	if w.region.count() != 2 {
+		t.Fatalf("%d reports within the kept wait", w.region.count())
+	}
+	w.now = end
+	restarted.cycle(context.Background(), wakeRetry)
+	if saved, _ := store.New(w.vault).Enrollment(); w.region.count() != 3 || saved == nil || !saved.HoldUntil.IsZero() {
+		t.Errorf("%d reports after the wait, stored wait %v", w.region.count(), saved.HoldUntil)
+	}
+	w.now = w.now.Add(2 * time.Hour)
+	restarted.cycle(context.Background(), wakeRetry)
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || len(saved.RecentReports) != 1 {
+		t.Errorf("report times %v, want only the one of the last hour", saved.RecentReports)
 	}
 }

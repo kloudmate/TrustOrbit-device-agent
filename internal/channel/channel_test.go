@@ -136,6 +136,8 @@ type fakeHandler struct {
 	signOuts []string
 	// checks are the accounts of the peers that asked for a Check now.
 	checks []string
+	// checkLocks are the session locks that came with each Check now.
+	checkLocks []*read.SessionLock
 	// refuseCheck makes the handler refuse each Check now.
 	refuseCheck bool
 	block       chan struct{}
@@ -183,10 +185,11 @@ func (h *fakeHandler) SignOut(peer Peer) error {
 	return nil
 }
 
-func (h *fakeHandler) CheckNow(peer Peer) error {
+func (h *fakeHandler) CheckNow(peer Peer, lock *read.SessionLock) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.checks = append(h.checks, peer.Account)
+	h.checkLocks = append(h.checkLocks, lock)
 	if h.refuseCheck {
 		return errors.New("refused")
 	}
@@ -438,15 +441,18 @@ func TestCheckNowCarriesThePeerAccount(t *testing.T) {
 	}
 	for _, line := range []string{
 		`{"kind":"checkNow","token":{"deviceToken":"x"}}`,
-		`{"kind":"checkNow","sessionLock":{}}`,
 		`{"kind":"checkNow","force":true}`,
 	} {
 		if answer, _ := exchange(t, ln.dial(admitted), line); answer.Error != ErrorBadRequest || answer.Checking {
 			t.Errorf("%s got %+v", line, answer)
 		}
 	}
-	if len(handler.checks) != 1 || handler.checks[0] != admitted.Account {
-		t.Errorf("checks %v", handler.checks)
+	if answer, raw := exchange(t, ln.dial(admitted), `{"kind":"checkNow","sessionLock":{"askForPassword":true}}`); !answer.Checking {
+		t.Fatalf("a Check now with a session lock got %s", raw)
+	}
+	if len(handler.checks) != 2 || handler.checks[0] != admitted.Account || handler.checkLocks[0] != nil ||
+		handler.checkLocks[1] == nil || handler.checkLocks[1].AskForPassword == nil || !*handler.checkLocks[1].AskForPassword {
+		t.Errorf("checks %v, locks %v", handler.checks, handler.checkLocks)
 	}
 	handler.mu.Lock()
 	handler.refuseCheck = true

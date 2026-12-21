@@ -38,7 +38,8 @@ const (
 	// KindSignOut asks the service to sign the device out. Only the person who signed it in can.
 	KindSignOut = "signOut"
 	// KindCheckNow asks the service to read the device and report at once. Only the person who
-	// signed it in can, and the service takes at most one each minute.
+	// signed it in can, and the service takes it only while the status says it is ready. On macOS it
+	// carries the screen lock of the session, read at the click.
 	KindCheckNow = "checkNow"
 )
 
@@ -80,7 +81,7 @@ type Request struct {
 	Kind  string        `json:"kind"`
 	Sign  *SignRequest  `json:"sign,omitempty"`
 	Token *TokenRequest `json:"token,omitempty"`
-	// SessionLock goes with KindSessionLock.
+	// SessionLock goes with KindSessionLock, and may go with KindCheckNow.
 	SessionLock *read.SessionLock `json:"sessionLock,omitempty"`
 }
 
@@ -115,6 +116,9 @@ type Status struct {
 	// FailingChecks are those of the last report answer: null when it named none, empty when all
 	// checks pass.
 	FailingChecks []region.FailingCheck `json:"failingChecks"`
+	// CheckNowReady says that the service would take a Check now: no wait of the region, no Check now
+	// within the last minute, and room under the report limit of the region.
+	CheckNowReady bool `json:"checkNowReady"`
 }
 
 // Answer is the one answer to a request. It never holds the device token or the private key.
@@ -126,7 +130,7 @@ type Answer struct {
 	Kept      bool    `json:"kept,omitempty"`
 	// SigningOut says that the service took the request to sign out. The region confirms it later.
 	SigningOut bool `json:"signingOut,omitempty"`
-	// Checking says that the service took the Check now, or that it took one within the last minute.
+	// Checking says that the service answered the Check now. It reports only when it was ready.
 	Checking bool `json:"checking,omitempty"`
 }
 
@@ -199,9 +203,10 @@ type Handler interface {
 	// SignOut starts the sign-out of the device. It refuses a peer that is not the person who signed
 	// the device in.
 	SignOut(peer Peer) error
-	// CheckNow wakes the service to read the device and report, even with no changed value. It
-	// refuses a peer that is not the person who signed the device in.
-	CheckNow(peer Peer) error
+	// CheckNow wakes the service to read the device and report, even with no changed value, with the
+	// screen lock of the session when the peer sent one. It refuses a peer that is not the person who
+	// signed the device in.
+	CheckNow(peer Peer, lock *read.SessionLock) error
 }
 
 type ServeInput struct {
@@ -309,7 +314,7 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 		}
 		return Answer{SigningOut: true}
 	case KindCheckNow:
-		if err := in.Handler.CheckNow(peer); err != nil {
+		if err := in.Handler.CheckNow(peer, req.SessionLock); err != nil {
 			return Answer{Error: ErrorBadRequest}
 		}
 		return Answer{Checking: true}
@@ -335,10 +340,14 @@ func ReadLine(reader *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// wellFormed tells whether the request carries the one body of its kind and no other.
+// wellFormed tells whether the request carries the one body of its kind and no other. A Check now
+// may carry a session lock.
 func (r Request) wellFormed() bool {
 	bodies := map[string]bool{KindSign: r.Sign != nil, KindToken: r.Token != nil, KindSessionLock: r.SessionLock != nil}
 	for kind, set := range bodies {
+		if kind == KindSessionLock && r.Kind == KindCheckNow {
+			continue
+		}
 		if set != (kind == r.Kind) {
 			return false
 		}
