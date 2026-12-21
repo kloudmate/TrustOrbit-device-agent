@@ -138,7 +138,7 @@ func TestVaultFailureIsAnError(t *testing.T) {
 func TestPersonValuesAreKeptWithTheEnrollment(t *testing.T) {
 	s := New(newMemVault())
 	minutes := 10
-	want := read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}, PasswordManager: true}
+	want := read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}}
 	if err := s.SaveEnrollment(Enrollment{DeviceToken: "us.token", LocalAccount: "S-1-5-21-1-2-3-1001", PersonValues: want}); err != nil {
 		t.Fatal(err)
 	}
@@ -159,12 +159,25 @@ func TestPersonValuesAreKeptWithTheEnrollment(t *testing.T) {
 func TestPersonValuesKeepTheirStoredNames(t *testing.T) {
 	vault := newMemVault()
 	minutes := 5
-	err := New(vault).SaveEnrollment(Enrollment{DeviceToken: "us.token", PersonValues: read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}, PasswordManager: true}})
+	err := New(vault).SaveEnrollment(Enrollment{DeviceToken: "us.token", PersonValues: read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `"personValues":{"read":true,"screenLock":{"on":true,"minutes":5},"passwordManager":true}`
+	want := `"personValues":{"read":true,"screenLock":{"on":true,"minutes":5}}`
 	if got := string(vault.items[ItemDeviceToken]); !strings.Contains(got, want) {
 		t.Errorf("stored %s, want it to hold %s", got, want)
+	}
+}
+
+// An enrollment stored by a version that kept whether a password manager was installed still
+// loads with its token and its screen lock, so an update signs no device out.
+func TestAnEnrollmentWithThePasswordManagerOfAnOlderVersionLoads(t *testing.T) {
+	vault := newMemVault()
+	vault.items[ItemDeviceToken] = []byte(`{"deviceToken":"us.token","personValues":{"read":true,"screenLock":{"on":true,"minutes":5},"passwordManager":true}}`)
+	got, err := New(vault).Enrollment()
+	minutes := 5
+	want := read.PersonValues{Read: true, ScreenLock: &report.ScreenLock{On: true, Minutes: &minutes}}
+	if err != nil || got == nil || got.DeviceToken != "us.token" || !reflect.DeepEqual(got.PersonValues, want) {
+		t.Errorf("enrollment %+v %v, want the token and the screen lock", got, err)
 	}
 }

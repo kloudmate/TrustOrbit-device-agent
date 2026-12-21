@@ -11,7 +11,7 @@ import (
 	"sort"
 )
 
-// validate checks a JSON value against the keywords that schema/report-v1.json uses. An unknown
+// validate checks a JSON value against the keywords that schema/report-v2.json uses. An unknown
 // keyword fails, so a schema change cannot pass with a keyword that this check skips.
 func validate(schema map[string]any, value any) error {
 	for keyword, rule := range schema {
@@ -187,7 +187,7 @@ func asArray(value any) []any {
 }
 
 func loadSchema() (map[string]any, []byte, error) {
-	text, err := os.ReadFile("../../schema/report-v1.json")
+	text, err := os.ReadFile("../../schema/report-v2.json")
 	if err != nil {
 		return nil, nil, err
 	}

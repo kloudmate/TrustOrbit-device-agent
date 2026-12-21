@@ -80,7 +80,7 @@ func newRecordedMac() *recordedMac {
 			strings.TrimPrefix(byHostPath, "/"):                                      plist(`<key>idleTime</key><integer>300</integer><key>askForPassword</key><integer>1</integer><key>askForPasswordDelay</key><real>0.0</real><key>moduleDict</key><dict><key>moduleName</key><string>Flurry</string></dict>`),
 			strings.TrimPrefix(updatePath, "/"):                                      plist(`<key>AutomaticCheckEnabled</key><true/><key>AutomaticallyInstallMacOSUpdates</key><true/><key>LastSuccessfulDate</key><date>2026-12-01T09:00:00Z</date>`),
 			"Applications/Safari.app/Contents/Info.plist":                            app("com.apple.Safari"),
-			"Applications/Bitwarden.app/Contents/Info.plist":                         app("com.bitwarden.desktop"),
+			"Applications/Listed.app/Contents/Info.plist":                            app("com.example.listed"),
 			"Applications/Utilities/Terminal.app/Contents/Info.plist":                app("com.apple.Terminal"),
 			"Library/Application Support/Microsoft/Defender.app/Contents/Info.plist": app("com.microsoft.wdav"),
 			fsPath(systemExtensions):                                                 systemExtensionsDB(exampleVPN),
@@ -89,6 +89,7 @@ func newRecordedMac() *recordedMac {
 		commands: map[string]recordedCommand{
 			"/usr/bin/fdesetup isactive": {result: commandResult{stdout: []byte("true\n")}},
 			"/usr/bin/pmset -g custom":   {result: commandResult{stdout: []byte(pmsetCustom)}},
+			pwpolicyCommand:              {result: commandResult{stdout: []byte(accountPolicies(minChars(8)))}},
 		},
 		accounts: map[string]macAccount{"501": {name: "anna", home: annaHome}},
 		uuid:     recordedUUID,
@@ -303,8 +304,8 @@ func TestBinaryPlistIsConverted(t *testing.T) {
 		t.Errorf("auto updates of a binary list %v, want false", got)
 	}
 	m.files["Applications/Notes.app/Contents/Info.plist"] = &fstest.MapFile{Data: []byte("bplist00 com.apple.Notes")}
-	if got := listedAppInstalled(context.Background(), converted, appSearch{roots: []string{"/Applications"}, products: PasswordManagers}); got == nil || !*got {
-		t.Errorf("password manager %v, want true", got)
+	if got := listedAppInstalled(context.Background(), converted, appSearch{roots: []string{"/Applications"}, products: listedApps}); got == nil || !*got {
+		t.Errorf("listed app %v, want true", got)
 	}
 	if len(converted.converted) != 1 {
 		t.Errorf("plutil ran for %v, want only the update list", converted.converted)
@@ -660,8 +661,12 @@ func TestAutoUpdates(t *testing.T) {
 	}
 }
 
+// listedApps is a list for the tests of the search, with the app at the top of /Applications of
+// the recorded Mac.
+var listedApps = []Product{{Name: "Listed", BundleIDs: []string{"com.example.listed"}, Source: "https://example.com"}}
+
 func TestListedAppInstalled(t *testing.T) {
-	passwordManagers := appSearch{roots: []string{"/Applications"}, products: PasswordManagers}
+	topLevel := appSearch{roots: []string{"/Applications"}, products: listedApps}
 	antivirus := appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus}
 	cases := []struct {
 		name   string
@@ -669,30 +674,30 @@ func TestListedAppInstalled(t *testing.T) {
 		change func(m *recordedMac)
 		want   *bool
 	}{
-		{"an app at the top of the folder", passwordManagers, func(*recordedMac) {}, boolOf(true)},
+		{"an app at the top of the folder", topLevel, func(*recordedMac) {}, boolOf(true)},
 		{"an app one folder down", antivirus, func(*recordedMac) {}, boolOf(true)},
-		{"no listed app", passwordManagers, func(m *recordedMac) {
-			delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
+		{"no listed app", topLevel, func(m *recordedMac) {
+			delete(m.files, "Applications/Listed.app/Contents/Info.plist")
 		}, boolOf(false)},
-		{"another app that names a listed ID is not it", passwordManagers, func(m *recordedMac) {
-			m.files["Applications/Bitwarden.app/Contents/Info.plist"] = plist(`<key>CFBundleIdentifier</key><string>com.example.helper</string><key>NSUpdateSecurityPolicy</key><string>com.bitwarden.desktop</string>`)
+		{"another app that names a listed ID is not it", topLevel, func(m *recordedMac) {
+			m.files["Applications/Listed.app/Contents/Info.plist"] = plist(`<key>CFBundleIdentifier</key><string>com.example.helper</string><key>NSUpdateSecurityPolicy</key><string>com.example.listed</string>`)
 		}, boolOf(false)},
-		{"an ID that only starts like a listed one is not it", passwordManagers, func(m *recordedMac) {
-			m.files["Applications/Bitwarden.app/Contents/Info.plist"] = app("com.bitwarden.desktop.helper")
+		{"an ID that only starts like a listed one is not it", topLevel, func(m *recordedMac) {
+			m.files["Applications/Listed.app/Contents/Info.plist"] = app("com.example.listed.helper")
 		}, boolOf(false)},
 		{"an app two folders down is not searched", antivirus, func(m *recordedMac) {
 			delete(m.files, "Library/Application Support/Microsoft/Defender.app/Contents/Info.plist")
 			m.files["Library/Application Support/Microsoft/Defender/Defender.app/Contents/Info.plist"] = app("com.microsoft.wdav")
 		}, boolOf(false)},
-		{"an unreadable folder with no find is null", passwordManagers, func(m *recordedMac) {
-			delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
+		{"an unreadable folder with no find is null", topLevel, func(m *recordedMac) {
+			delete(m.files, "Applications/Listed.app/Contents/Info.plist")
 			m.unreadable["/Applications/Utilities"] = true
 		}, nil},
-		{"an unreadable Info.plist with no find is null", passwordManagers, func(m *recordedMac) {
-			delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
+		{"an unreadable Info.plist with no find is null", topLevel, func(m *recordedMac) {
+			delete(m.files, "Applications/Listed.app/Contents/Info.plist")
 			m.unreadable["/Applications/Safari.app/Contents/Info.plist"] = true
 		}, nil},
-		{"an unreadable Info.plist does not hide a find", passwordManagers, func(m *recordedMac) {
+		{"an unreadable Info.plist does not hide a find", topLevel, func(m *recordedMac) {
 			m.unreadable["/Applications/Safari.app/Contents/Info.plist"] = true
 		}, boolOf(true)},
 		{"an unlistable folder of macOS is passed over", antivirus, func(m *recordedMac) {
@@ -700,15 +705,15 @@ func TestListedAppInstalled(t *testing.T) {
 			m.files["Library/Application Support/com.apple.TCC/TCC.db"] = &fstest.MapFile{}
 			m.unreadable["/Library/Application Support/com.apple.TCC"] = true
 		}, boolOf(false)},
-		{"a listed ID whose Info.plist plutil cannot convert is null", passwordManagers, func(m *recordedMac) {
-			m.files["Applications/Bitwarden.app/Contents/Info.plist"] = &fstest.MapFile{Data: []byte("bplist00 com.bitwarden.desktop")}
+		{"a listed ID whose Info.plist plutil cannot convert is null", topLevel, func(m *recordedMac) {
+			m.files["Applications/Listed.app/Contents/Info.plist"] = &fstest.MapFile{Data: []byte("bplist00 com.example.listed")}
 		}, nil},
 		{"an unreadable root is null", antivirus, func(m *recordedMac) {
 			delete(m.files, "Library/Application Support/Microsoft/Defender.app/Contents/Info.plist")
 			m.unreadable["/Library/Application Support"] = true
 		}, nil},
-		{"a search past its bound with no find is null", passwordManagers, func(m *recordedMac) {
-			delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
+		{"a search past its bound with no find is null", topLevel, func(m *recordedMac) {
+			delete(m.files, "Applications/Listed.app/Contents/Info.plist")
 			for i := range maxAppEntries {
 				m.files[fmt.Sprintf("Applications/App%04d.app/Contents/Info.plist", i)] = app("com.example.app")
 			}
@@ -728,8 +733,8 @@ func TestCancelledAppSearchIsNull(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	m := newRecordedMac()
-	delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
-	if got := listedAppInstalled(ctx, m, appSearch{roots: []string{"/Applications"}, products: PasswordManagers}); got != nil {
+	delete(m.files, "Applications/Listed.app/Contents/Info.plist")
+	if got := listedAppInstalled(ctx, m, appSearch{roots: []string{"/Applications"}, products: listedApps}); got != nil {
 		t.Errorf("a cancelled search gave %v", *got)
 	}
 }
@@ -741,32 +746,36 @@ func TestUnreadValuesGoOnNotRead(t *testing.T) {
 	m.unreadable["/Applications"] = true
 	m.unreadable["/Library/Application Support"] = true
 	m.unreadable[updatePath] = true
-	reads := readValues(context.Background(), m, Input{Person: "501"})
+	out := readOutput(context.Background(), m, Input{Person: "501"})
+	reads := out.Reads
 	reads.OS = report.OS{Family: report.MacOS, Version: "15.2", Build: "24C101", Arch: report.ARM64}
 	built, err := report.Build(report.BuildInput{AgentVersion: "0.1.0", Reads: reads})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{report.FieldDiskEncryption, report.FieldScreenLock, report.FieldAutoUpdates, report.FieldAntivirus, report.FieldPasswordManager}
+	want := []string{report.FieldDiskEncryption, report.FieldScreenLock, report.FieldAutoUpdates, report.FieldAntivirus, report.FieldPasswordMinLength}
 	if !reflect.DeepEqual(built.NotRead, want) {
 		t.Errorf("notRead %v, want %v", built.NotRead, want)
 	}
-	if built.DiskEncryption != nil || built.ScreenLock != nil || built.AutoUpdates != nil || built.Antivirus != nil || built.PasswordManager != nil {
+	if built.DiskEncryption != nil || built.ScreenLock != nil || built.AutoUpdates != nil || built.Antivirus != nil || built.PasswordMinLength != nil {
 		t.Errorf("an unread value is not null: %+v", built)
+	}
+	if want := []Unread{{Field: report.FieldPasswordMinLength, Cause: "pwpolicy_run"}}; !reflect.DeepEqual(out.Unread, want) {
+		t.Errorf("unread %+v, want %+v", out.Unread, want)
 	}
 }
 
 func TestReadsOfARecordedMac(t *testing.T) {
 	m := newRecordedMac()
-	got := readValues(context.Background(), m, Input{Person: "501"})
+	out := readOutput(context.Background(), m, Input{Person: "501"})
 	want := report.Reads{
-		DiskEncryption:  boolOf(true),
-		ScreenLock:      lockAfter(5),
-		AutoUpdates:     boolOf(true),
-		Antivirus:       boolOf(true),
-		PasswordManager: boolOf(true),
+		DiskEncryption:    boolOf(true),
+		ScreenLock:        lockAfter(5),
+		AutoUpdates:       boolOf(true),
+		Antivirus:         boolOf(true),
+		PasswordMinLength: length(8),
 	}
-	if !reflect.DeepEqual(got, want) {
+	if got := out.Reads; !reflect.DeepEqual(got, want) {
 		t.Errorf("reads %+v, want %+v", got, want)
 	}
 }
@@ -848,22 +857,20 @@ func (p *personReadingMac) readPersonFile(file personFile, limit int64) ([]byte,
 const (
 	xprotectPrimary = "private/var/protected/xprotect/XProtect.bundle/Contents/Info.plist"
 	xprotectLegacy  = "Library/Apple/System/Library/CoreServices/XProtect.bundle/Contents/Info.plist"
-	passwordsPlist  = "System/Applications/Passwords.app/Contents/Info.plist"
 	csrutilStatus   = "/usr/bin/csrutil status"
 )
 
-// withBuiltInTools gives the recorded Mac the tools of macOS 15: both copies of XProtect, System
-// Integrity Protection on, and the Passwords app.
+// withBuiltInTools gives the recorded Mac the tools of macOS 15: both copies of XProtect and System
+// Integrity Protection on.
 func withBuiltInTools(m *recordedMac) {
 	m.files[xprotectPrimary] = plist(`<key>CFBundleIdentifier</key><string>com.apple.XProtect</string><key>CFBundleShortVersionString</key><string>5276</string>`)
 	m.files[xprotectLegacy] = plist(`<key>CFBundleIdentifier</key><string>com.apple.XProtect</string><key>CFBundleShortVersionString</key><string>5272</string>`)
-	m.files[passwordsPlist] = app("com.apple.Passwords")
 	m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: enabled.\n")}}
 }
 
 // withoutListedApps keeps the folders that the search reads, with no listed app in them.
 func withoutListedApps(m *recordedMac) {
-	delete(m.files, "Applications/Bitwarden.app/Contents/Info.plist")
+	delete(m.files, "Applications/Listed.app/Contents/Info.plist")
 	delete(m.files, "Library/Application Support/Microsoft/Defender.app/Contents/Info.plist")
 	m.files["Library/Application Support/Microsoft/Office.app/Contents/Info.plist"] = app("com.microsoft.Office")
 }
@@ -934,14 +941,13 @@ func TestXProtectOn(t *testing.T) {
 	}
 }
 
-// A Mac with only the tools of macOS 15 and later reads antivirus and a password manager.
+// A Mac with only the tools of macOS 15 and later reads antivirus.
 func TestReadsOfAMacWithOnlyBuiltInTools(t *testing.T) {
 	m := newRecordedMac()
 	withBuiltInTools(m)
 	withoutListedApps(m)
-	got := readValues(context.Background(), m, Input{Person: "501"})
-	if !reflect.DeepEqual(got.Antivirus, boolOf(true)) || !reflect.DeepEqual(got.PasswordManager, boolOf(true)) {
-		t.Errorf("antivirus %v, password manager %v, want both true", got.Antivirus, got.PasswordManager)
+	if got := readValues(context.Background(), m, Input{Person: "501"}).Antivirus; !reflect.DeepEqual(got, boolOf(true)) {
+		t.Errorf("antivirus %v, want true", got)
 	}
 }
 
@@ -949,13 +955,7 @@ func TestReadsOfAMacWithOnlyBuiltInTools(t *testing.T) {
 func TestBinaryBuiltInToolsAreFound(t *testing.T) {
 	m := newRecordedMac()
 	withoutListedApps(m)
-	m.files[passwordsPlist] = &fstest.MapFile{Data: []byte("bplist00 com.apple.Passwords")}
-	converted := &convertingMac{recordedMac: m, xml: map[string][]byte{
-		"bplist00 com.apple.Passwords": app("com.apple.Passwords").Data,
-	}}
-	if got := readValues(context.Background(), converted, Input{Person: "501"}).PasswordManager; !reflect.DeepEqual(got, boolOf(true)) {
-		t.Errorf("password manager %v, want true", got)
-	}
+	converted := &convertingMac{recordedMac: m, xml: map[string][]byte{}}
 	withBuiltInTools(m)
 	delete(m.files, xprotectPrimary)
 	m.files[xprotectLegacy] = &fstest.MapFile{Data: []byte("bplist00 com.apple.XProtect")}
@@ -967,76 +967,59 @@ func TestBinaryBuiltInToolsAreFound(t *testing.T) {
 
 func TestBuiltInToolsJoinTheListedApps(t *testing.T) {
 	cases := []struct {
-		name                       string
-		change                     func(m *recordedMac)
-		antivirus, passwordManager *bool
+		name      string
+		change    func(m *recordedMac)
+		antivirus *bool
 	}{
-		{"macOS 13 and 14: XProtect without the Passwords app", func(m *recordedMac) {
+		{"macOS 13 and 14: XProtect with only the older copy", func(m *recordedMac) {
 			withoutListedApps(m)
 			delete(m.files, xprotectPrimary)
-			delete(m.files, passwordsPlist)
-		}, boolOf(true), boolOf(false)},
+		}, boolOf(true)},
 		{"a listed app with XProtect off", func(m *recordedMac) {
 			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
-		}, boolOf(true), boolOf(true)},
+		}, boolOf(true)},
 		{"no XProtect and no listed app is false", func(m *recordedMac) {
 			withoutListedApps(m)
 			delete(m.files, xprotectPrimary)
 			delete(m.files, xprotectLegacy)
-		}, boolOf(false), boolOf(true)},
+		}, boolOf(false)},
 		{"an Endpoint Security extension with no XProtect and no listed app", func(m *recordedMac) {
 			withoutListedApps(m)
 			delete(m.files, xprotectPrimary)
 			delete(m.files, xprotectLegacy)
 			m.files[fsPath(systemExtensions)] = systemExtensionsDB(exampleVPN, exampleSecurity)
 			m.files[exampleSecurityApp] = app("com.example.security")
-		}, boolOf(true), boolOf(true)},
+		}, boolOf(true)},
 		{"an unreadable db.plist with no XProtect and no listed app is null", func(m *recordedMac) {
 			withoutListedApps(m)
 			delete(m.files, xprotectPrimary)
 			delete(m.files, xprotectLegacy)
 			m.unreadable[systemExtensions] = true
-		}, nil, boolOf(true)},
+		}, nil},
 		{"XProtect on wins over an unreadable db.plist", func(m *recordedMac) {
 			withoutListedApps(m)
 			m.unreadable[systemExtensions] = true
-		}, boolOf(true), boolOf(true)},
+		}, boolOf(true)},
 		{"XProtect with the protection off and no listed app is null", func(m *recordedMac) {
 			withoutListedApps(m)
 			m.commands[csrutilStatus] = recordedCommand{result: commandResult{stdout: []byte("System Integrity Protection status: disabled.\n")}}
-		}, nil, boolOf(true)},
-		{"an app in /Applications that claims the ID of the Passwords app is not it", func(m *recordedMac) {
-			withoutListedApps(m)
-			delete(m.files, passwordsPlist)
-			m.files["Applications/Passwords.app/Contents/Info.plist"] = app("com.apple.Passwords")
-		}, boolOf(true), boolOf(false)},
+		}, nil},
 		{"XProtect unread and no listed app is null", func(m *recordedMac) {
 			withoutListedApps(m)
 			delete(m.commands, csrutilStatus)
-		}, nil, boolOf(true)},
+		}, nil},
 		{"XProtect on wins over an unreadable search", func(m *recordedMac) {
 			m.unreadable["/Applications"] = true
 			m.unreadable["/Library/Application Support"] = true
-		}, boolOf(true), boolOf(true)},
-		{"an unreadable Passwords app and no listed app is null", func(m *recordedMac) {
-			withoutListedApps(m)
-			m.unreadable["/"+passwordsPlist] = true
-		}, boolOf(true), nil},
-		{"an unreadable Passwords app does not hide a listed app", func(m *recordedMac) {
-			m.unreadable["/"+passwordsPlist] = true
-		}, boolOf(true), boolOf(true)},
-		{"no Passwords app and an unreadable search is null", func(m *recordedMac) {
-			delete(m.files, passwordsPlist)
-			m.unreadable["/Applications"] = true
-		}, boolOf(true), nil},
+		}, boolOf(true)},
 	}
 	for _, c := range cases {
 		m := newRecordedMac()
 		withBuiltInTools(m)
 		c.change(m)
 		got := readValues(context.Background(), m, Input{Person: "501"})
-		if !reflect.DeepEqual(got.Antivirus, c.antivirus) || !reflect.DeepEqual(got.PasswordManager, c.passwordManager) {
-			t.Errorf("%s: antivirus %v, password manager %v, want %v and %v", c.name, got.Antivirus, got.PasswordManager, c.antivirus, c.passwordManager)
+		if !reflect.DeepEqual(got.Antivirus, c.antivirus) {
+			t.Errorf("%s: antivirus %v, want %v", c.name, got.Antivirus, c.antivirus)
 		}
 	}
 }
