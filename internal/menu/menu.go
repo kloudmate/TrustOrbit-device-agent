@@ -47,6 +47,9 @@ type Item struct {
 type Input struct {
 	// Status is the last status of the service, or nil when the service did not answer.
 	Status *channel.Status
+	// Stopped says that the service did not answer: it is not running, or the channel failed. A
+	// refusal of a user part outside the console is an answer, and leaves it false.
+	Stopped bool
 	// Blocked says that the local page got no request after it was opened.
 	Blocked bool
 	// AppOrigin is the web app of the region.
@@ -78,13 +81,15 @@ func Items(in Input) []Item {
 	}
 }
 
-// problemOf names the first of these that holds: the sign-in is blocked, a sign-in is needed, the
-// clock is off, the region cannot be reached, the organization paused the device, or checks fail.
-// It gives "" when nothing needs the person, also when the service does not answer, as in a session
-// that is not at the console.
+// problemOf names the first of these that holds: the service does not answer, the sign-in is
+// blocked, a sign-in is needed, the clock is off, the region cannot be reached, the organization
+// paused the device, or checks fail. It gives "" when nothing needs the person, also when the
+// service refused this user part, as in a session that is not at the console.
 func problemOf(in Input, signedIn bool) string {
 	s := in.Status
 	switch {
+	case s == nil && in.Stopped:
+		return "Agent stopped"
 	case s == nil:
 		return ""
 	case s.State == channel.StateNeedsSignIn && in.Blocked:

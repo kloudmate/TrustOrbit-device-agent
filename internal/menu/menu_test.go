@@ -97,7 +97,8 @@ func TestMenuOfEachState(t *testing.T) {
 		in   Input
 		want []line
 	}{
-		{"service does not answer", Input{}, []line{{MyDevices, "My devices"}, {Separator, ""}, {Quit, "Quit"}}},
+		{"service does not answer", Input{Stopped: true}, []line{{Problem, "Agent stopped"}, {MyDevices, "My devices"}, {Separator, ""}, {Quit, "Quit"}}},
+		{"service refused this user part", Input{}, []line{{MyDevices, "My devices"}, {Separator, ""}, {Quit, "Quit"}}},
 		{"needs sign-in", Input{Status: &channel.Status{State: channel.StateNeedsSignIn, FailingChecks: failing}},
 			problem("Sign in needed", []line{{MyDevices, "My devices"}, {Separator, ""}, {SignIn, "Sign in"}, {Quit, "Quit"}})},
 		{"sign-in blocked", Input{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true},
@@ -170,6 +171,10 @@ func TestLinks(t *testing.T) {
 	items = shown(Items(Input{Status: &channel.Status{State: channel.StateNeedsSignIn}, AppOrigin: app}))
 	if items[Problem].URL != app || items[MyDevices].URL != app {
 		t.Errorf("links before the sign-in %+v", items)
+	}
+	items = shown(Items(Input{Stopped: true, AppOrigin: app}))
+	if items[Problem].URL != app || items[MyDevices].URL != app {
+		t.Errorf("links of a stopped service %+v", items)
 	}
 }
 

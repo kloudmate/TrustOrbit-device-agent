@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -391,6 +393,28 @@ func TestSignOutCarriesThePeerAccount(t *testing.T) {
 	}
 	if len(handler.signOuts) != 1 || handler.signOuts[0] != admitted.Account {
 		t.Errorf("sign-outs %v", handler.signOuts)
+	}
+}
+
+// Only a refusal of the peer counts as rejected. A failed dial or exchange, or another refusal,
+// means the service did not answer.
+func TestRejected(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{&Refusal{Code: ErrorPeerRejected}, true},
+		{fmt.Errorf("status: %w", &Refusal{Code: ErrorPeerRejected}), true},
+		{&Refusal{Code: ErrorBadRequest}, false},
+		{&Refusal{Code: ErrorFailed}, false},
+		{errors.New("dial: no such file or directory"), false},
+		{os.ErrDeadlineExceeded, false},
+		{nil, false},
+	}
+	for _, c := range cases {
+		if got := Rejected(c.err); got != c.want {
+			t.Errorf("Rejected(%v) = %v, want %v", c.err, got, c.want)
+		}
 	}
 }
 

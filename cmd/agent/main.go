@@ -75,6 +75,8 @@ type agent struct {
 	// starting holds the slot of the page while one starts, so two clicks start one page.
 	starting bool
 	blocked  bool
+	// stopped says that the last status poll got no answer of the service.
+	stopped bool
 	// offered says that this login session already opened the page by itself.
 	offered bool
 }
@@ -158,6 +160,7 @@ func (a *agent) follow(id menu.ItemID, item *systray.MenuItem) {
 func (a *agent) poll(ctx context.Context) {
 	status, err := service{}.Status()
 	a.mu.Lock()
+	a.stopped = err != nil && !channel.Rejected(err)
 	if err != nil {
 		a.status = nil
 		a.logger.Warn("service status not read", "cause", "channel")
@@ -190,7 +193,7 @@ func (a *agent) poll(ctx context.Context) {
 func (a *agent) menuItems() []menu.Item {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return menu.Items(menu.Input{Status: a.status, Blocked: a.blocked, AppOrigin: a.region.AppOrigin})
+	return menu.Items(menu.Input{Status: a.status, Stopped: a.stopped, Blocked: a.blocked, AppOrigin: a.region.AppOrigin})
 }
 
 func (a *agent) refreshMenu() {

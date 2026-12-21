@@ -69,6 +69,13 @@ func (r *Refusal) Error() string {
 	return "the service refused: " + r.Code
 }
 
+// Rejected tells whether the service answered and refused the peer, as it refuses each user part
+// that is not of the person at the console. Any other failure means the service did not answer.
+func Rejected(err error) bool {
+	var refusal *Refusal
+	return errors.As(err, &refusal) && refusal.Code == ErrorPeerRejected
+}
+
 type Request struct {
 	Kind  string        `json:"kind"`
 	Sign  *SignRequest  `json:"sign,omitempty"`

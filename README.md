@@ -38,7 +38,7 @@ Only the person at the console can sign in a device. On Windows, a Remote Deskto
 
 The menu is short, top to bottom:
 
-- **The problem line** shows only when something needs the person, and opens "Your devices". It names the first that applies, in this order: "Sign-in blocked", "Sign in needed", "Fix clock", "Offline", "Paused", and "1 check failing" or "2 checks failing". The failing checks come from the last answer of TrustOrbit, and "Your devices" shows each one with its reason.
+- **The problem line** shows only when something needs the person, and opens "Your devices". It names the first that applies, in this order: "Agent stopped" when the service does not answer, "Sign-in blocked", "Sign in needed", "Fix clock", "Offline", "Paused", and "1 check failing" or "2 checks failing". The failing checks come from the last answer of TrustOrbit, and "Your devices" shows each one with its reason. A menu in a session that is not at the console, such as a Remote Desktop session, is refused by the service and shows no problem line.
 - **Check now** shows while the device is signed in. The service reads the device and sends a report at once, even when no value changed, so a fix shows without waiting for the hourly read. Only the person who signed the device in can ask for it. The service takes at most one Check now each minute, and a wait that TrustOrbit asked for still holds.
 - **My devices** opens "Your devices" in TrustOrbit.
 - **Update available** shows only when a newer version exists, and opens its download.
