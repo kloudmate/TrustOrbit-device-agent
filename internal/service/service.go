@@ -526,8 +526,8 @@ func (s *Service) SignOut(peer channel.Peer) error {
 }
 
 // CheckNow wakes the service to read the device and report, at the request of the person who signed
-// it in. It takes at most one request each minute: another within the minute changes nothing. The
-// report still waits out a wait that the region asked for.
+// it in. It takes at most one request each minute: another within the minute changes nothing. A
+// Check now within a wait that the region asked for sends nothing, and is not kept for its end.
 func (s *Service) CheckNow(peer channel.Peer) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
