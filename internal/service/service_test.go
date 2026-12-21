@@ -911,6 +911,111 @@ func TestReportsWithNoMenu(t *testing.T) {
 	}
 }
 
+func checkAsked(s *Service) bool {
+	select {
+	case <-s.checkAsked:
+		return true
+	default:
+		return false
+	}
+}
+
+// A Check now wakes the service, which reads and reports even when no value changed.
+func TestCheckNowReportsWithNoChange(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.now = w.now.Add(10 * time.Minute)
+	w.service.cycle(context.Background(), wakeTick)
+	if w.region.count() != 1 {
+		t.Fatalf("%d reports with unchanged reads, want 1", w.region.count())
+	}
+	if err := w.service.CheckNow(console); err != nil {
+		t.Fatal(err)
+	}
+	if !checkAsked(w.service) {
+		t.Fatal("the Check now did not wake the service")
+	}
+	reads := len(w.inputs)
+	w.service.cycle(context.Background(), wakeCheck)
+	if w.region.count() != 2 || len(w.inputs) != reads+1 {
+		t.Errorf("%d reports and %d reads after the Check now, want 2 and %d", w.region.count(), len(w.inputs), reads+1)
+	}
+}
+
+// The service takes at most one Check now each minute. Another within the minute changes nothing.
+func TestCheckNowOnceAMinute(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	if err := w.service.CheckNow(console); err != nil || !checkAsked(w.service) {
+		t.Fatalf("first Check now: %v", err)
+	}
+	for _, after := range []time.Duration{0, 30 * time.Second, 59 * time.Second} {
+		w.now = w.now.Add(after - (w.now.Sub(w.service.checkedAt)))
+		if err := w.service.CheckNow(console); err != nil {
+			t.Fatal(err)
+		}
+		if checkAsked(w.service) {
+			t.Errorf("a Check now %v after the last one woke the service", after)
+		}
+	}
+	w.now = w.service.checkedAt.Add(time.Minute)
+	if err := w.service.CheckNow(console); err != nil || !checkAsked(w.service) {
+		t.Errorf("a Check now a minute later was not taken: %v", err)
+	}
+}
+
+// A Check now does nothing for a signed-out device, for another account, or while the device signs
+// out.
+func TestCheckNowRefusals(t *testing.T) {
+	w := newWorld(t)
+	if err := w.service.CheckNow(console); err == nil {
+		t.Error("a Check now passed before the sign-in")
+	}
+	w.service.cycle(context.Background(), wakeCheck)
+	if w.region.count() != 0 {
+		t.Errorf("%d reports before the sign-in", w.region.count())
+	}
+	w.enroll(t)
+	other := console
+	other.Account, other.ConsoleAccount = "502", "502"
+	for _, peer := range []channel.Peer{other, {}} {
+		if err := w.service.CheckNow(peer); err == nil {
+			t.Errorf("peer %+v asked for a Check now", peer)
+		}
+	}
+	if err := w.service.SignOut(console); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.service.CheckNow(console); err == nil {
+		t.Error("a Check now passed during the sign-out")
+	}
+	if checkAsked(w.service) || !w.service.checkedAt.IsZero() {
+		t.Error("a refused Check now woke the service or took the minute")
+	}
+}
+
+// A Check now never ends early a wait that the region asked for.
+func TestCheckNowKeepsTheRetryAfter(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.header = map[string]string{"Retry-After": "1800"}
+	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+	w.now = w.now.Add(5 * time.Minute)
+	if err := w.service.CheckNow(console); err != nil {
+		t.Fatal(err)
+	}
+	w.service.cycle(context.Background(), wakeCheck)
+	if w.region.count() != 1 {
+		t.Fatalf("%d reports inside the wait of a 429", w.region.count())
+	}
+	if end := w.now.Add(25 * time.Minute); !w.service.retryAt.Equal(end) || !w.service.holdUntil.Equal(end) {
+		t.Errorf("the Check now moved the wait: retry %v, hold %v", w.service.retryAt, w.service.holdUntil)
+	}
+}
+
 // A sign-out asked within a wait that the region asked for is sent when that wait ends, not before.
 func TestSignOutKeepsTheRetryAfter(t *testing.T) {
 	w := newWorld(t)
@@ -940,5 +1045,30 @@ func TestSignOutKeepsTheRetryAfter(t *testing.T) {
 	w.service.cycle(context.Background(), wakeRetry)
 	if got := w.region.calls(); !reflect.DeepEqual(got, []string{"reports", "sign-out"}) {
 		t.Errorf("calls %v after the wait", got)
+	}
+}
+
+// Run reports at once after a Check now, without waiting for the tick.
+func TestRunReportsAtOnceAfterCheckNow(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	<-w.service.enrolled
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- w.service.Run(ctx) }()
+	if err := w.service.CheckNow(console); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for w.region.count() < 2 && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if w.region.count() != 2 {
+		t.Errorf("%d reports after the Check now, want 2", w.region.count())
 	}
 }

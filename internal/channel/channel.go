@@ -37,6 +37,9 @@ const (
 	KindSessionLock = "sessionLock"
 	// KindSignOut asks the service to sign the device out. Only the person who signed it in can.
 	KindSignOut = "signOut"
+	// KindCheckNow asks the service to read the device and report at once. Only the person who
+	// signed it in can, and the service takes at most one each minute.
+	KindCheckNow = "checkNow"
 )
 
 // The refusals of the service. None of them says why a peer was rejected.
@@ -117,6 +120,8 @@ type Answer struct {
 	Kept      bool    `json:"kept,omitempty"`
 	// SigningOut says that the service took the request to sign out. The region confirms it later.
 	SigningOut bool `json:"signingOut,omitempty"`
+	// Checking says that the service took the Check now, or that it took one within the last minute.
+	Checking bool `json:"checking,omitempty"`
 }
 
 // Peer is what the system says about the process at the other end of a connection. The process
@@ -188,6 +193,9 @@ type Handler interface {
 	// SignOut starts the sign-out of the device. It refuses a peer that is not the person who signed
 	// the device in.
 	SignOut(peer Peer) error
+	// CheckNow wakes the service to read the device and report, even with no changed value. It
+	// refuses a peer that is not the person who signed the device in.
+	CheckNow(peer Peer) error
 }
 
 type ServeInput struct {
@@ -294,6 +302,11 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 			return Answer{Error: ErrorBadRequest}
 		}
 		return Answer{SigningOut: true}
+	case KindCheckNow:
+		if err := in.Handler.CheckNow(peer); err != nil {
+			return Answer{Error: ErrorBadRequest}
+		}
+		return Answer{Checking: true}
 	}
 	return Answer{Error: ErrorBadRequest}
 }

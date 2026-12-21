@@ -31,6 +31,9 @@ const (
 	intervalMargin = 5 * time.Minute
 	// MaxNameLength bounds the name of a device.
 	MaxNameLength = 64
+	// checkNowGap is the least time between two Check now requests that the service takes. A
+	// request within it changes nothing, so a person or a peer cannot flood the region.
+	checkNowGap = time.Minute
 )
 
 // The reasons that the service wakes up.
@@ -43,6 +46,8 @@ const (
 	// wakeSession follows a new session lock. It reports only what a tick would report.
 	wakeSession
 	wakeSignOut
+	// wakeCheck follows a Check now of the person. It reports even when no value changed.
+	wakeCheck
 )
 
 type Input struct {
@@ -63,6 +68,7 @@ type Service struct {
 	enrolled       chan struct{}
 	sessionChanged chan struct{}
 	signOutAsked   chan struct{}
+	checkAsked     chan struct{}
 
 	mu         sync.Mutex
 	enrollment *store.Enrollment
@@ -74,6 +80,8 @@ type Service struct {
 	retryAt             time.Time
 	// holdUntil keeps each report back until the wait that the region asked for has passed.
 	holdUntil time.Time
+	// checkedAt is the time of the last Check now that the service took.
+	checkedAt time.Time
 }
 
 // New loads the enrollment of the device, if any.
@@ -87,6 +95,7 @@ func New(in Input) (*Service, error) {
 		enrolled:       make(chan struct{}, 1),
 		sessionChanged: make(chan struct{}, 1),
 		signOutAsked:   make(chan struct{}, 1),
+		checkAsked:     make(chan struct{}, 1),
 		enrollment:     enrollment,
 	}
 	s.state = channel.StateNeedsSignIn
@@ -117,6 +126,9 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-s.signOutAsked:
 			timer.Stop()
 			cause = wakeSignOut
+		case <-s.checkAsked:
+			timer.Stop()
+			cause = wakeCheck
 		case <-timer.C:
 		}
 		s.cycle(ctx, cause)
@@ -139,9 +151,10 @@ func (s *Service) nextWake() (time.Time, wake) {
 	return tick, wakeTick
 }
 
-// cycle reads the device and reports when a report is due: at once after an enrollment, at a retry,
-// when a value changed since the last accepted report, or when that report is at least the
-// interval old. Once the person asked to sign out, it sends the sign-out instead of a report.
+// cycle reads the device and reports when a report is due: at once after an enrollment, at a retry
+// or a Check now, when a value changed since the last accepted report, or when that report is at
+// least the interval old. Once the person asked to sign out, it sends the sign-out instead of a
+// report. Within a wait that the region asked for, only a new enrollment reports.
 func (s *Service) cycle(ctx context.Context, cause wake) {
 	s.mu.Lock()
 	enrollment := s.enrollment
@@ -516,6 +529,34 @@ func (s *Service) SignOut(peer channel.Peer) error {
 	s.Logger.Info("sign-out asked")
 	select {
 	case s.signOutAsked <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// CheckNow wakes the service to read the device and report, at the request of the person who signed
+// it in. It takes at most one request each minute: another within the minute changes nothing. The
+// report still waits out a wait that the region asked for.
+func (s *Service) CheckNow(peer channel.Peer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case s.enrollment == nil:
+		return errors.New("no person signed the device in")
+	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
+		s.Logger.Warn("check now refused", "cause", "peer_account")
+		return errors.New("the peer is not the person who signed the device in")
+	case s.enrollment.SigningOut:
+		return errors.New("the device is signing out")
+	}
+	now := s.Now()
+	if since := now.Sub(s.checkedAt); !s.checkedAt.IsZero() && since >= 0 && since < checkNowGap {
+		return nil
+	}
+	s.checkedAt = now
+	s.Logger.Info("check now asked")
+	select {
+	case s.checkAsked <- struct{}{}:
 	default:
 	}
 	return nil

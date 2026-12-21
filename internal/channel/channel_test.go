@@ -132,7 +132,11 @@ type fakeHandler struct {
 	locks  []keptLock
 	// signOuts are the accounts of the peers that asked to sign out.
 	signOuts []string
-	block    chan struct{}
+	// checks are the accounts of the peers that asked for a Check now.
+	checks []string
+	// refuseCheck makes the handler refuse each Check now.
+	refuseCheck bool
+	block       chan struct{}
 }
 
 type keptLock struct {
@@ -174,6 +178,16 @@ func (h *fakeHandler) SignOut(peer Peer) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.signOuts = append(h.signOuts, peer.Account)
+	return nil
+}
+
+func (h *fakeHandler) CheckNow(peer Peer) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.checks = append(h.checks, peer.Account)
+	if h.refuseCheck {
+		return errors.New("refused")
+	}
 	return nil
 }
 
@@ -377,5 +391,43 @@ func TestSignOutCarriesThePeerAccount(t *testing.T) {
 	}
 	if len(handler.signOuts) != 1 || handler.signOuts[0] != admitted.Account {
 		t.Errorf("sign-outs %v", handler.signOuts)
+	}
+}
+
+// A Check now reaches the handler with the account of the admitted peer, so the service can refuse
+// anyone but the person who signed the device in. A peer of another account, or of another session,
+// reaches no handler, and a Check now with a body is refused.
+func TestCheckNowCarriesThePeerAccount(t *testing.T) {
+	handler := &fakeHandler{}
+	ln := startServer(t, handler)
+	if answer, raw := exchange(t, ln.dial(admitted), `{"kind":"checkNow"}`); !answer.Checking || answer.Error != "" {
+		t.Fatalf("answer %s", raw)
+	}
+	other := admitted
+	other.Account = "502"
+	remote := admitted
+	remote.Session = 3
+	for _, peer := range []Peer{other, remote} {
+		if answer, _ := exchange(t, ln.dial(peer), `{"kind":"checkNow"}`); answer.Error != ErrorPeerRejected || answer.Checking {
+			t.Errorf("peer %+v got %+v", peer, answer)
+		}
+	}
+	for _, line := range []string{
+		`{"kind":"checkNow","token":{"deviceToken":"x"}}`,
+		`{"kind":"checkNow","sessionLock":{}}`,
+		`{"kind":"checkNow","force":true}`,
+	} {
+		if answer, _ := exchange(t, ln.dial(admitted), line); answer.Error != ErrorBadRequest || answer.Checking {
+			t.Errorf("%s got %+v", line, answer)
+		}
+	}
+	if len(handler.checks) != 1 || handler.checks[0] != admitted.Account {
+		t.Errorf("checks %v", handler.checks)
+	}
+	handler.mu.Lock()
+	handler.refuseCheck = true
+	handler.mu.Unlock()
+	if answer, _ := exchange(t, ln.dial(admitted), `{"kind":"checkNow"}`); answer.Error != ErrorBadRequest || answer.Checking {
+		t.Errorf("a refused Check now got %+v", answer)
 	}
 }
