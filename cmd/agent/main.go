@@ -68,6 +68,8 @@ type agent struct {
 
 	lock lockSender
 
+	statusFailure statusFailure
+
 	// paint keeps one refresh of the menu and its icon at a time.
 	paint sync.Mutex
 	icon  menu.Icon
@@ -169,9 +171,12 @@ func (a *agent) poll(ctx context.Context) {
 	a.stopped = err != nil && !channel.Rejected(err)
 	if err != nil {
 		a.status = nil
-		a.logger.Warn("service status not read", "cause", "channel")
+		if cause, log := a.statusFailure.failed(err); log {
+			a.logger.Warn("service status not read", "cause", cause)
+		}
 	} else {
 		a.status = &status
+		a.statusFailure.read()
 	}
 	notices := a.checks.Notices(a.status)
 	offer := err == nil && status.State == channel.StateNeedsSignIn && !a.offered

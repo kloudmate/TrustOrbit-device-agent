@@ -17,21 +17,6 @@ const (
 	autoUpdatePolicyKey = `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU`
 	desktopKey          = `Control Panel\Desktop`
 	desktopPolicyKey    = `Software\Policies\Microsoft\Windows\Control Panel\Desktop`
-	personUninstallKey  = `Software\Microsoft\Windows\CurrentVersion\Uninstall`
-)
-
-// machineUninstallKeys hold the programs installed for every person, in the 64-bit and the
-// 32-bit view of the registry.
-var machineUninstallKeys = []string{
-	`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`,
-	`HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall`,
-}
-
-const (
-	// maxUninstallEntries bounds the programs of one Uninstall key. A device holds a few hundred.
-	maxUninstallEntries = 10000
-	// maxDisplayName bounds the name of a program that the list is matched against.
-	maxDisplayName = 256
 )
 
 // registryView reads the registry. Paths start with HKLM or HKU. A missing key or value gives
@@ -40,17 +25,15 @@ type registryView interface {
 	keyExists(path string) (bool, error)
 	stringValue(path, name string) (string, error)
 	integerValue(path, name string) (uint64, error)
-	subkeyNames(path string, max int) ([]string, error)
 }
 
 // personValues are the values read from the hive of the device's person. The hive is loaded only
 // while the person is logged on, so the service keeps the last of them: a logoff and a reboot
 // change no report.
 type personValues struct {
-	// read says that both values were read from the hive at least once.
-	read            bool
-	screenLock      *report.ScreenLock
-	passwordManager bool
+	// read says that the screen lock was read from the hive at least once.
+	read       bool
+	screenLock *report.ScreenLock
 }
 
 type personInput struct {
@@ -61,10 +44,9 @@ type personInput struct {
 
 // settingsReads are the registry values of the published list, with the person values to keep.
 type settingsReads struct {
-	screenLock      *report.ScreenLock
-	autoUpdates     *bool
-	passwordManager *bool
-	person          personValues
+	screenLock  *report.ScreenLock
+	autoUpdates *bool
+	person      personValues
 }
 
 // hiveState says whether the values of the person can be read now.
@@ -102,15 +84,11 @@ func readSettings(reg registryView, in personInput) settingsReads {
 	kept := hive == hiveUnloaded && in.kept.read
 
 	var personLock *report.ScreenLock
-	var personFound bool
 	var personErr error
 	if hive == hiveLoaded {
 		personLock, personErr = personScreenLock(reg, `HKU\`+in.person)
 		if personErr == nil {
-			personFound, personErr = uninstallHasPasswordManager(reg, `HKU\`+in.person+`\`+personUninstallKey)
-		}
-		if personErr == nil {
-			out.person = personValues{read: true, screenLock: personLock, passwordManager: personFound}
+			out.person = personValues{read: true, screenLock: personLock}
 		}
 	}
 	fresh := hive == hiveLoaded && personErr == nil
@@ -128,15 +106,6 @@ func readSettings(reg registryView, in personInput) settingsReads {
 		} else {
 			out.screenLock = person
 		}
-	}
-
-	// One install anywhere is a value. No install is a value only once each place was read.
-	machineFound, machineErr := machinePasswordManager(reg)
-	switch {
-	case machineErr == nil && machineFound, fresh && personFound, kept && in.kept.passwordManager:
-		out.passwordManager = boolOf(true)
-	case machineErr == nil && (fresh || kept):
-		out.passwordManager = boolOf(false)
 	}
 	return out
 }
@@ -229,55 +198,6 @@ func lockAfter(seconds uint64) *report.ScreenLock {
 	}
 	minutes := int((seconds + 59) / 60)
 	return &report.ScreenLock{On: true, Minutes: &minutes}
-}
-
-func machinePasswordManager(reg registryView) (bool, error) {
-	for _, key := range machineUninstallKeys {
-		found, err := uninstallHasPasswordManager(reg, key)
-		if err != nil || found {
-			return found, err
-		}
-	}
-	return false, nil
-}
-
-// uninstallHasPasswordManager looks for a listed password manager among the DisplayName values of
-// one Uninstall key. Nothing else of the program is read. A missing key holds no program.
-func uninstallHasPasswordManager(reg registryView, key string) (bool, error) {
-	names, err := reg.subkeyNames(key, maxUninstallEntries)
-	if errors.Is(err, registry.ErrNotExist) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	for _, name := range names {
-		displayName, err := reg.stringValue(key+`\`+name, "DisplayName")
-		if errors.Is(err, registry.ErrNotExist) || errors.Is(err, registry.ErrUnexpectedType) {
-			continue
-		}
-		if err != nil {
-			return false, err
-		}
-		if isPasswordManager(displayName) {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// isPasswordManager tells whether a display name is one of the listed password managers.
-func isPasswordManager(displayName string) bool {
-	displayName = strings.TrimSpace(displayName)
-	if len([]rune(displayName)) > maxDisplayName {
-		return false
-	}
-	for _, product := range PasswordManagers {
-		if product.MatchesDisplayName(displayName) {
-			return true
-		}
-	}
-	return false
 }
 
 // optionalInteger gives 0 for a missing key or value.

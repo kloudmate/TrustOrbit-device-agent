@@ -39,13 +39,34 @@ func (l SessionLock) Valid() bool {
 // reboot change no report.
 type PersonValues struct {
 	// Read says that the person's settings were read at least once.
-	Read            bool               `json:"read"`
-	ScreenLock      *report.ScreenLock `json:"screenLock"`
-	PasswordManager bool               `json:"passwordManager"`
+	Read       bool               `json:"read"`
+	ScreenLock *report.ScreenLock `json:"screenLock"`
 }
 
 type Output struct {
 	Reads report.Reads
 	// Person are the values to keep. The service stores them when they differ from the kept ones.
 	Person PersonValues
+	// Unread names the values that could not be read, each with its cause, for the log.
+	Unread []Unread
+}
+
+// Unread is a value that could not be read. The cause is a fixed word, never a value or a path.
+type Unread struct {
+	Field string
+	Cause string
+}
+
+// lengthRead is a read of the minimum password length: the length, or the cause that it could not
+// be read.
+type lengthRead struct {
+	length *int
+	cause  string
+}
+
+func (r lengthRead) unread() []Unread {
+	if r.cause == "" {
+		return nil
+	}
+	return []Unread{{Field: report.FieldPasswordMinLength, Cause: r.cause}}
 }

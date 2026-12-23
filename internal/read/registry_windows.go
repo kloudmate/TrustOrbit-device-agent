@@ -71,26 +71,3 @@ func (liveRegistry) integerValue(path, name string) (uint64, error) {
 	value, _, err := key.GetIntegerValue(name)
 	return value, err
 }
-
-func (liveRegistry) subkeyNames(path string, max int) ([]string, error) {
-	key, err := openKey(path)
-	if err != nil {
-		return nil, err
-	}
-	defer key.Close()
-	info, err := key.Stat()
-	if err != nil {
-		return nil, err
-	}
-	if int(info.SubKeyCount) > max {
-		return nil, errors.New("registry key holds more subkeys than its bound")
-	}
-	names, err := key.ReadSubKeyNames(0)
-	if err != nil {
-		return nil, err
-	}
-	if len(names) > max {
-		return nil, errors.New("registry key holds more subkeys than its bound")
-	}
-	return names, nil
-}
