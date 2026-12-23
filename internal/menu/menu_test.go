@@ -16,7 +16,7 @@ import (
 const (
 	app     = "https://app.example.test"
 	orgID   = "org_2a3b4c5d6e7f8g"
-	devices = app + "/o/" + orgID + "/devices/own"
+	devices = app + "/devices/own"
 )
 
 func shown(items []Item) map[ItemID]Item {
@@ -154,26 +154,29 @@ func TestShortTitles(t *testing.T) {
 	}
 }
 
-// My devices and Update available open My devices of the organization, or the web app before the
-// first sign-in. The problem line opens nothing.
+// My devices and Update available open the devices of the person in the web app, which picks the
+// organization, in every state: signed in or not, with an organization in the status, and with no
+// status. The problem line opens nothing.
 func TestLinks(t *testing.T) {
-	status := &channel.Status{State: channel.StateOffline, UpdateAvailable: true, OrganizationID: orgID}
-	items := shown(Items(Input{Status: status, AppOrigin: app}))
-	for _, id := range []ItemID{MyDevices, Update} {
-		if items[id].URL != devices {
-			t.Errorf("%s opens %q", id, items[id].URL)
-		}
+	inputs := []Input{
+		{Status: &channel.Status{State: channel.StateOffline, UpdateAvailable: true, OrganizationID: orgID}},
+		{Status: &channel.Status{State: channel.StateReporting, UpdateAvailable: true, OrganizationID: orgID}},
+		{Status: &channel.Status{State: channel.StateSigningOut, UpdateAvailable: true, OrganizationID: orgID}},
+		{Status: &channel.Status{State: channel.StateNeedsSignIn, UpdateAvailable: true}},
+		{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true},
+		{Stopped: true},
+		{},
 	}
-	for _, id := range []ItemID{Problem, CheckNow, SignOut, Quit} {
-		if items[id].URL != "" {
-			t.Errorf("%s opens %q", id, items[id].URL)
-		}
-	}
-	for _, in := range []Input{{Status: &channel.Status{State: channel.StateNeedsSignIn}, Blocked: true}, {Stopped: true}} {
+	for _, in := range inputs {
 		in.AppOrigin = app
-		items = shown(Items(in))
-		if items[Problem].URL != "" || items[MyDevices].URL != app {
-			t.Errorf("links of %+v: %+v", in, items)
+		for _, item := range Items(in) {
+			want := ""
+			if item.ID == MyDevices || item.ID == Update {
+				want = devices
+			}
+			if item.URL != want {
+				t.Errorf("%s of %+v opens %q, want %q", item.ID, in, item.URL, want)
+			}
 		}
 	}
 }

@@ -337,16 +337,17 @@ func Unauthenticated(err error) bool {
 	return errors.As(err, &r) && r.Status == http.StatusUnauthorized
 }
 
-// Paused tells whether the organization of the device is read-only or closed. The token stays.
+// Paused tells whether the organization of the device is read-only. The token stays.
 func Paused(err error) bool {
 	var r *Refusal
-	return errors.As(err, &r) && (r.Status == http.StatusForbidden || r.Status == http.StatusNotFound)
+	return errors.As(err, &r) && r.Status == http.StatusForbidden
 }
 
-// Gone tells whether the region no longer knows the device or its organization.
+// Gone tells whether the region no longer knows the device or its organization. A 404 without the
+// code of the region, as from a proxy or a missing route, is not one: it must never end a token.
 func Gone(err error) bool {
 	var r *Refusal
-	return errors.As(err, &r) && r.Status == http.StatusNotFound
+	return errors.As(err, &r) && r.Status == http.StatusNotFound && r.Code == "not_found"
 }
 
 // ClockRefused tells whether the region refused the time of the report.

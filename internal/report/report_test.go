@@ -4,40 +4,42 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
-// The SHA-256 of the published list, version 1. The server copy and each release hold the same bytes.
-const schemaSHA256 = "373863512c390d0a8e694c187594d016784e28310a3f848dd2622f5f8508756e"
+// The SHA-256 of the published list, version 2. The server copy and each release hold the same bytes.
+const schemaSHA256 = "5e02b2df5345ad35c2298fe99fecdac822c943afcd3b6b291516389cdb1aaeed"
 
 func yes() *bool            { v := true; return &v }
 func no() *bool             { v := false; return &v }
 func mins(n int) *int       { return &n }
 func text(s string) *string { return &s }
+func length(n int) *int     { return &n }
 
 var readAt = time.Date(2026, 12, 15, 9, 30, 12, 345, time.FixedZone("IST", 19800))
 
 func macReads() Reads {
 	return Reads{
-		OS:              OS{Family: MacOS, Version: "14.5", Build: "23F79", Arch: ARM64},
-		DiskEncryption:  yes(),
-		ScreenLock:      &ScreenLock{On: true, Minutes: mins(5)},
-		AutoUpdates:     yes(),
-		Antivirus:       no(),
-		PasswordManager: yes(),
+		OS:                OS{Family: MacOS, Version: "14.5", Build: "23F79", Arch: ARM64},
+		DiskEncryption:    yes(),
+		ScreenLock:        &ScreenLock{On: true, Minutes: mins(5)},
+		AutoUpdates:       yes(),
+		Antivirus:         no(),
+		PasswordMinLength: length(8),
 	}
 }
 
 func windowsReads() Reads {
 	return Reads{
-		OS:              OS{Family: Windows, Version: "23H2", Build: "22631.4602", Arch: X64, Edition: text("Professional")},
-		DiskEncryption:  no(),
-		ScreenLock:      &ScreenLock{On: true, Minutes: mins(15)},
-		AutoUpdates:     yes(),
-		Antivirus:       yes(),
-		PasswordManager: no(),
+		OS:                OS{Family: Windows, Version: "23H2", Build: "22631.4602", Arch: X64, Edition: text("Professional")},
+		DiskEncryption:    no(),
+		ScreenLock:        &ScreenLock{On: true, Minutes: mins(15)},
+		AutoUpdates:       yes(),
+		Antivirus:         yes(),
+		PasswordMinLength: length(0),
 	}
 }
 
@@ -57,7 +59,7 @@ func TestSchemaIsThePublishedList(t *testing.T) {
 	}
 	sum := sha256.Sum256(text)
 	if got := hex.EncodeToString(sum[:]); got != schemaSHA256 {
-		t.Fatalf("schema/report-v1.json has SHA-256 %s, want %s", got, schemaSHA256)
+		t.Fatalf("schema/report-v2.json has SHA-256 %s, want %s", got, schemaSHA256)
 	}
 }
 
@@ -96,6 +98,16 @@ func TestEachReportValidatesAgainstThePublishedList(t *testing.T) {
 		"mac with an edition": func() Reads {
 			r := macReads()
 			r.OS.Edition = text("Server")
+			return r
+		},
+		"password length past the list": func() Reads {
+			r := windowsReads()
+			r.PasswordMinLength = length(257)
+			return r
+		},
+		"negative password length": func() Reads {
+			r := macReads()
+			r.PasswordMinLength = length(-1)
 			return r
 		},
 		"windows edition too long": func() Reads {
@@ -153,6 +165,11 @@ func TestTheSchemaCheckRefusesAReportOffTheList(t *testing.T) {
 		"value on notRead":        func(r map[string]any) { r["notRead"] = []any{"antivirus"} },
 		"lock on without minutes": func(r map[string]any) { r["screenLock"] = map[string]any{"on": true, "minutes": nil} },
 		"mac edition":             func(r map[string]any) { r["os"].(map[string]any)["edition"] = "Pro" },
+		"password manager":        func(r map[string]any) { r["passwordManager"] = true },
+		"length past the list":    func(r map[string]any) { r["passwordMinLength"] = 257.0 },
+		"length not whole":        func(r map[string]any) { r["passwordMinLength"] = 8.5 },
+		"length as text":          func(r map[string]any) { r["passwordMinLength"] = "8" },
+		"version 1":               func(r map[string]any) { r["schemaVersion"] = 1.0 },
 	}
 	for name, change := range cases {
 		value, err := asJSONValue(build(t, macReads()))
@@ -168,15 +185,26 @@ func TestTheSchemaCheckRefusesAReportOffTheList(t *testing.T) {
 
 func TestBuild(t *testing.T) {
 	r := build(t, Reads{OS: windowsReads().OS, ScreenLock: &ScreenLock{On: true}})
-	want := []string{FieldDiskEncryption, FieldScreenLock, FieldAutoUpdates, FieldAntivirus, FieldPasswordManager}
+	want := []string{FieldDiskEncryption, FieldScreenLock, FieldAutoUpdates, FieldAntivirus, FieldPasswordMinLength}
 	if !reflect.DeepEqual(r.NotRead, want) {
 		t.Errorf("notRead %v, want %v", r.NotRead, want)
 	}
 	if r.ReportedAt != "2026-12-15T04:00:12.000Z" {
 		t.Errorf("reportedAt %s, want the read time in UTC to the millisecond", r.ReportedAt)
 	}
-	if r.SchemaVersion != 1 || r.AgentVersion != "1.2.3" {
+	if r.SchemaVersion != 2 || r.AgentVersion != "1.2.3" {
 		t.Errorf("schemaVersion %d, agentVersion %s", r.SchemaVersion, r.AgentVersion)
+	}
+	for n, want := range map[int]*int{0: length(0), 8: length(8), 256: length(256), 257: nil, -1: nil} {
+		reads := macReads()
+		reads.PasswordMinLength = length(n)
+		got := build(t, reads)
+		if !reflect.DeepEqual(got.PasswordMinLength, want) {
+			t.Errorf("password length %d gave %v, want %v", n, got.PasswordMinLength, want)
+		}
+		if unread := slices.Contains(got.NotRead, FieldPasswordMinLength); unread != (want == nil) {
+			t.Errorf("password length %d: notRead %v", n, got.NotRead)
+		}
 	}
 	if off := build(t, Reads{OS: macReads().OS, ScreenLock: &ScreenLock{On: false, Minutes: mins(3)}}); off.ScreenLock.Minutes != nil {
 		t.Error("a screen with no lock keeps minutes")

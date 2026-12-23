@@ -8,7 +8,6 @@ package menu
 
 import (
 	"fmt"
-	"net/url"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/channel"
 )
@@ -66,14 +65,13 @@ type Input struct {
 // Items gives each item of the menu, in Order.
 func Items(in Input) []Item {
 	signIn, signedIn, update := false, false, false
-	devices := in.AppOrigin
+	// The web app opens the devices in the organization of the person signed in to the browser. An
+	// organization from the enrollment can be one that the region no longer knows.
+	devices := in.AppOrigin + "/devices/own"
 	if s := in.Status; s != nil {
 		signIn = s.State == channel.StateNeedsSignIn
 		signedIn = isSignedIn(s)
 		update = s.UpdateAvailable
-		if s.OrganizationID != "" {
-			devices = in.AppOrigin + "/o/" + url.PathEscape(s.OrganizationID) + "/devices/own"
-		}
 	}
 	problem := problemOf(in, signedIn)
 	checkNow := "Check now"

@@ -59,7 +59,7 @@ func TestSendReport(t *testing.T) {
 		}
 		body, _ := io.ReadAll(r.Body)
 		var fields map[string]any
-		if err := json.Unmarshal(body, &fields); err != nil || fields["schemaVersion"] != float64(1) {
+		if err := json.Unmarshal(body, &fields); err != nil || fields["schemaVersion"] != float64(report.SchemaVersion) {
 			t.Errorf("body is not a report: %s", body)
 		}
 		_, _ = w.Write([]byte(`{"intervalHours":6,"latestVersion":"1.4.0"}`))
@@ -83,14 +83,20 @@ func TestRefusals(t *testing.T) {
 		}
 	}
 	_, err := send(t, answerWith(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`, nil))
-	if !Unauthenticated(err) || Paused(err) {
+	if !Unauthenticated(err) || Paused(err) || Gone(err) {
 		t.Errorf("401: %v", err)
 	}
-	for _, status := range []int{403, 404} {
-		_, err = send(t, answerWith(status, `{"error":{"code":"denied","requestId":"r"}}`, nil))
-		if !Paused(err) || Unauthenticated(err) {
-			t.Errorf("%d: %v", status, err)
-		}
+	_, err = send(t, answerWith(403, `{"error":{"code":"denied","requestId":"r"}}`, nil))
+	if !Paused(err) || Unauthenticated(err) || Gone(err) {
+		t.Errorf("403: %v", err)
+	}
+	_, err = send(t, answerWith(404, `{"error":{"code":"not_found","requestId":"r"}}`, nil))
+	if !Gone(err) || Paused(err) || Unauthenticated(err) {
+		t.Errorf("404: %v", err)
+	}
+	_, err = send(t, answerWith(404, `<html>Not Found</html>`, nil))
+	if Gone(err) || Paused(err) || Unauthenticated(err) {
+		t.Errorf("404 without the code of the region: %v", err)
 	}
 	_, err = send(t, answerWith(409, `{"error":{"code":"refused","requestId":"r","reason":"clock"}}`, nil))
 	if !ClockRefused(err) {
