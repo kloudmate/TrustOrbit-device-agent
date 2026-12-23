@@ -139,6 +139,14 @@ func TestTheInstallerRefusesOldWindowsAndTheWrongArchitecture(t *testing.T) {
 	}
 }
 
+// A failed upgrade leaves the old version in place only when its removal is inside the transaction.
+func TestAFailedUpgradeRollsBackToTheOldVersion(t *testing.T) {
+	upgrade := source(t).one(t, "MajorUpgrade")
+	if got := upgrade.attr("Schedule"); got != "afterInstallInitialize" {
+		t.Errorf("the old version is removed at %q, want afterInstallInitialize", got)
+	}
+}
+
 // The store folder rule runs as LocalSystem before the service starts, and its failure fails the
 // install. The uninstall removes the token store, and the uninstall inside an upgrade keeps it.
 func TestTheInstallerPreparesAndRemovesTheStore(t *testing.T) {

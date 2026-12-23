@@ -11,7 +11,7 @@ import (
 
 func execute(t *testing.T, serve func(context.Context) error, requests chan svc.ChangeRequest) (*serviceHandler, bool, uint32, []svc.State) {
 	t.Helper()
-	h := &serviceHandler{serve: serve}
+	h := &serviceHandler{serve: serve, setRecovery: func() error { return nil }}
 	status := make(chan svc.Status, 16)
 	type result struct {
 		specific bool
@@ -66,6 +66,38 @@ func TestServiceFailureExits(t *testing.T) {
 	h, specific, code, _ := execute(t, func(context.Context) error { return failure }, make(chan svc.ChangeRequest))
 	if !specific || code == 0 || !errors.Is(h.err, failure) {
 		t.Errorf("exit %v %d %v", specific, code, h.err)
+	}
+}
+
+// A rollback of a failed upgrade leaves the service with no recovery, so each start sets it. A refusal
+// does not stop the service: it still reports.
+func TestEachStartSetsTheRecovery(t *testing.T) {
+	for _, refusal := range []error{nil, errors.New("refused")} {
+		status := make(chan svc.Status, 16)
+		set := make(chan struct{})
+		sent := 0
+		h := &serviceHandler{
+			serve: func(context.Context) error {
+				select {
+				case <-set:
+					return nil
+				case <-time.After(5 * time.Second):
+					return errors.New("the recovery was not set")
+				}
+			},
+			setRecovery: func() error {
+				sent = len(status)
+				close(set)
+				return refusal
+			},
+		}
+		specific, code := h.Execute(nil, make(chan svc.ChangeRequest), status)
+		if specific || code != 0 || h.err != nil {
+			t.Errorf("refusal %v: exit %v %d %v", refusal, specific, code, h.err)
+		}
+		if sent != 2 {
+			t.Errorf("refusal %v: the recovery was set after %d states, want after start pending and running", refusal, sent)
+		}
 	}
 }
 

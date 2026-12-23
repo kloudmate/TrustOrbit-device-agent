@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"os"
 	"os/signal"
 	"time"
@@ -34,7 +35,7 @@ func runService(serve func(context.Context) error) error {
 		defer stop()
 		return serve(ctx)
 	}
-	h := &serviceHandler{serve: serve}
+	h := &serviceHandler{serve: serve, setRecovery: func() error { return recoverService(openInstalledService) }}
 	if err := svc.Run(serviceName, h); err != nil {
 		return err
 	}
@@ -54,7 +55,10 @@ func installStep(args []string) (func() error, bool) {
 
 type serviceHandler struct {
 	serve func(context.Context) error
-	err   error
+	// setRecovery runs at each start, not only in prepare: when a failed upgrade rolls back, Windows
+	// Installer makes the service again without its recovery.
+	setRecovery func() error
+	err         error
 }
 
 func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
@@ -64,6 +68,9 @@ func (h *serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	done := make(chan error, 1)
 	go func() { done <- h.serve(ctx) }()
 	status <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	if err := h.setRecovery(); err != nil {
+		slog.Warn("service recovery not set", "cause", err.Error())
+	}
 	for {
 		select {
 		case err := <-done:
