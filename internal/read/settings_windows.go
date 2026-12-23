@@ -53,8 +53,10 @@ type settingsReads struct {
 type hiveState int
 
 const (
-	// hiveUnknown: no person signed the device in, or the hive cannot be looked up.
-	hiveUnknown hiveState = iota
+	// hiveNone: no person signed the device in.
+	hiveNone hiveState = iota
+	// hiveUnreadable: the hive cannot be looked up.
+	hiveUnreadable
 	hiveLoaded
 	// hiveUnloaded: the person is logged off, so the kept values stand.
 	hiveUnloaded
@@ -65,12 +67,12 @@ var sidPattern = regexp.MustCompile(`^S-1-[0-9]+(-[0-9]+)+$`)
 
 func hiveOf(reg registryView, person string) hiveState {
 	if !sidPattern.MatchString(person) {
-		return hiveUnknown
+		return hiveNone
 	}
 	exists, err := reg.keyExists(`HKU\` + person)
 	switch {
 	case err != nil:
-		return hiveUnknown
+		return hiveUnreadable
 	case exists:
 		return hiveLoaded
 	default:
@@ -92,8 +94,10 @@ func readSettings(reg registryView, in personInput) settingsReads {
 		}
 	}
 	fresh := hive == hiveLoaded && personErr == nil
+	// The person can have a lock sooner than the policy, so the policy alone would be a guess.
+	personUnreadable := hive == hiveUnreadable || personErr != nil
 
-	if lock, policy, err := machineLockPolicy(reg); err == nil {
+	if lock, policy, err := machineLockPolicy(reg); err == nil && !personUnreadable {
 		var person *report.ScreenLock
 		switch {
 		case fresh:
