@@ -47,8 +47,8 @@ type Region interface {
 	Providers(ctx context.Context, r region.Region) ([]string, error)
 	StartSSO(ctx context.Context, in region.SSOStart) (string, error)
 	TradeCode(ctx context.Context, in region.CodeTrade) (region.SignIn, error)
-	RequestCode(ctx context.Context, r region.Region, email string) error
-	VerifyCode(ctx context.Context, r region.Region, email, code string) (region.SignIn, error)
+	RequestCode(ctx context.Context, r region.Region, email string) (string, error)
+	VerifyCode(ctx context.Context, in region.CodeTry) (region.SignIn, error)
 	Enroll(ctx context.Context, in region.EnrollInput) (region.Enrollment, error)
 }
 
@@ -97,9 +97,15 @@ type Page struct {
 	message   string
 	providers []string
 	email     string
-	name      string
-	flow      *ssoFlow
-	session   *region.SignIn
+	// nonce is the nonce of the open code request. It lives only in memory, with the page.
+	nonce string
+	// codeRequests counts the code requests sent, and codeAnswered is the newest one whose answer
+	// is kept, so that an older answer that comes back late never replaces the nonce of a newer one.
+	codeRequests int
+	codeAnswered int
+	name         string
+	flow         *ssoFlow
+	session      *region.SignIn
 }
 
 // ssoFlow binds the code of the region to this page: the state comes back with the code, and the
@@ -342,13 +348,28 @@ func (p *Page) requestCode(ctx context.Context, email string) {
 		p.fail("error.invalid_input")
 		return
 	}
-	if err := p.in.Calls.RequestCode(ctx, p.in.Region, email); err != nil {
+	p.mu.Lock()
+	p.codeRequests++
+	request := p.codeRequests
+	p.mu.Unlock()
+	nonce, err := p.in.Calls.RequestCode(ctx, p.in.Region, email)
+	if err != nil {
 		p.refused(err)
 		return
 	}
 	p.mu.Lock()
-	p.step, p.email, p.message = stepCode, email, ""
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	if request < p.codeAnswered {
+		return
+	}
+	// A throttled request, or one past the nonces of the email, answers none, while the nonce of an
+	// earlier request of the same email still holds for the open code. An email that differs only
+	// in case is the same address.
+	if nonce == "" && strings.EqualFold(email, p.email) {
+		nonce = p.nonce
+	}
+	p.codeAnswered = request
+	p.step, p.email, p.nonce, p.message = stepCode, email, nonce, ""
 }
 
 var codePattern = regexp.MustCompile(`^[0-9]{6}$`)
@@ -356,13 +377,13 @@ var codePattern = regexp.MustCompile(`^[0-9]{6}$`)
 func (p *Page) verifyCode(ctx context.Context, code string) {
 	code = strings.TrimSpace(code)
 	p.mu.Lock()
-	email, ready := p.email, p.step == stepCode
+	email, nonce, ready := p.email, p.nonce, p.step == stepCode
 	p.mu.Unlock()
 	if !ready || !codePattern.MatchString(code) {
 		p.fail("error.invalid_input")
 		return
 	}
-	in, err := p.in.Calls.VerifyCode(ctx, p.in.Region, email, code)
+	in, err := p.in.Calls.VerifyCode(ctx, region.CodeTry{Region: p.in.Region, Email: email, Code: code, Nonce: nonce})
 	if err != nil {
 		p.refused(err)
 		return
@@ -373,7 +394,8 @@ func (p *Page) verifyCode(ctx context.Context, code string) {
 func (p *Page) signedIn(in region.SignIn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.session, p.step, p.message = &in, stepDevice, ""
+	// The code of the nonce is spent once a sign-in succeeds.
+	p.session, p.step, p.message, p.nonce = &in, stepDevice, "", ""
 }
 
 var namePattern = regexp.MustCompile(`^[\p{L}\p{N} '.()-]+$`)
