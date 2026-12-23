@@ -79,7 +79,8 @@ const (
 	// maxReportBytes is the body limit of the report route.
 	maxReportBytes = 4096
 	maxAnswerBytes = 16 << 10
-	maxRetryAfter  = time.Hour
+	// MaxRetryAfter is the longest wait that the agent takes from a Retry-After.
+	MaxRetryAfter = time.Hour
 	// The region has five built-in device checks, each with a name of at most 32 characters. A list
 	// past these bounds is not kept, so a hostile answer stays small in the store and on the channel.
 	maxFailingChecks   = 8
@@ -316,7 +317,7 @@ func refusalOf(resp *http.Response, text []byte) *Refusal {
 	}
 	r := &Refusal{Status: resp.StatusCode, Code: shortCode(body.Error.Code), Reason: shortCode(body.Error.Reason)}
 	if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds > 0 {
-		r.RetryAfter = min(time.Duration(seconds)*time.Second, maxRetryAfter)
+		r.RetryAfter = min(time.Duration(seconds)*time.Second, MaxRetryAfter)
 	}
 	return r
 }

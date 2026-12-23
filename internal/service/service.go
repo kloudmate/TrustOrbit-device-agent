@@ -166,7 +166,7 @@ func (s *Service) nextWake() (time.Time, wake) {
 func (s *Service) cycle(ctx context.Context, cause wake) {
 	s.mu.Lock()
 	enrollment := s.enrollment
-	held := s.Now().Before(s.holdUntil)
+	held := s.held()
 	if cause == wakeTick && !held {
 		s.retryAt = time.Time{}
 	}
@@ -332,6 +332,18 @@ func (s *Service) current(token string) bool {
 	return s.enrollment != nil && s.enrollment.DeviceToken == token
 }
 
+// held tells whether the wait that the region asked for still lasts. No such wait passes
+// region.MaxRetryAfter, so one that ends later comes from a clock that was set back, and the service
+// forgets it. The region still refuses a report that comes too early, with a new wait. The caller
+// holds the lock.
+func (s *Service) held() bool {
+	now := s.Now()
+	if s.holdUntil.Sub(now) > region.MaxRetryAfter {
+		s.holdUntil, s.retryAt = time.Time{}, time.Time{}
+	}
+	return now.Before(s.holdUntil)
+}
+
 func (s *Service) clearRetry() {
 	s.attempt = 0
 	s.retryAt = time.Time{}
@@ -354,11 +366,15 @@ func (s *Service) noteReport(token string) {
 	s.enrollment = &kept
 }
 
-// recentReports gives the times within the report window before now. A time after now, as after a
-// change of the clock, stays, so the budget never grows by a clock change.
+// recentReports gives the times within the report window before now. A time after now comes from a
+// clock that was set back, and counts as now. So it keeps its place in the budget for one more window
+// at most.
 func recentReports(times []time.Time, now time.Time) []time.Time {
 	var recent []time.Time
 	for _, at := range times {
+		if at.After(now) {
+			at = now
+		}
 		if now.Sub(at) < reportWindow {
 			recent = append(recent, at)
 		}
@@ -621,7 +637,7 @@ func (s *Service) SignOut(peer channel.Peer) error {
 		return err
 	}
 	s.enrollment = &kept
-	if !s.Now().Before(s.holdUntil) {
+	if !s.held() {
 		s.clearRetry()
 	}
 	s.Logger.Info("sign-out asked")
@@ -673,14 +689,20 @@ func (s *Service) CheckNow(peer channel.Peer, lock *read.SessionLock) error {
 // The caller holds the lock of the service.
 func (s *Service) checkNowReady() error {
 	now := s.Now()
+	if s.enrollment != nil {
+		// Kept, so the window of a time after now runs from this request and not from each later one.
+		kept := *s.enrollment
+		kept.RecentReports = recentReports(kept.RecentReports, now)
+		s.enrollment = &kept
+	}
 	switch {
 	case s.enrollment == nil || s.enrollment.SigningOut:
 		return errors.New("signed_out")
-	case now.Before(s.holdUntil):
+	case s.held():
 		return errors.New("region_wait")
 	case !s.checkedAt.IsZero() && now.Sub(s.checkedAt) >= 0 && now.Sub(s.checkedAt) < checkNowGap:
 		return errors.New("last_minute")
-	case len(recentReports(s.enrollment.RecentReports, now)) >= checkNowBudget:
+	case len(s.enrollment.RecentReports) >= checkNowBudget:
 		return errors.New("report_budget")
 	}
 	return nil
