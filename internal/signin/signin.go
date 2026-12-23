@@ -336,6 +336,10 @@ func (p *Page) callback(w http.ResponseWriter, r *http.Request) {
 	in, err := p.in.Calls.TradeCode(ctx, region.CodeTrade{Region: p.in.Region, Code: query.Get("code"), CodeVerifier: flow.verifier, Port: p.port()})
 	if err != nil {
 		p.refused(err)
+		// The region gives code_refused here too, but the person typed no code on this path.
+		if region.RefusalCode(err) == "code_refused" {
+			p.fail("error.failed")
+		}
 	} else {
 		p.signedIn(in)
 	}

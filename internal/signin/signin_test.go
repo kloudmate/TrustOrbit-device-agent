@@ -43,6 +43,9 @@ type fakeRegion struct {
 	trades    []region.CodeTrade
 	enrolls   []region.EnrollInput
 	enrollErr []error
+	tradeErr  error
+	// verifyErr, when set, refuses each try of a code, also the right one.
+	verifyErr error
 	requests  int
 	// noNonceFrom is the first request that answers no nonce, or 0 for none.
 	noNonceFrom int
@@ -68,6 +71,9 @@ func (f *fakeRegion) TradeCode(_ context.Context, in region.CodeTrade) (region.S
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.trades = append(f.trades, in)
+	if f.tradeErr != nil {
+		return region.SignIn{}, f.tradeErr
+	}
 	return signedIn, nil
 }
 
@@ -91,8 +97,11 @@ func (f *fakeRegion) VerifyCode(_ context.Context, in region.CodeTry) (region.Si
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tries = append(f.tries, in)
+	if f.verifyErr != nil {
+		return region.SignIn{}, f.verifyErr
+	}
 	if in.Email != "anna@example.test" || in.Code != "123456" {
-		return region.SignIn{}, &region.Refusal{Status: 401, Code: "invalid_code"}
+		return region.SignIn{}, &region.Refusal{Status: 401, Code: "code_refused"}
 	}
 	return signedIn, nil
 }
@@ -584,6 +593,54 @@ func TestCallbackErrorIsShown(t *testing.T) {
 	tp.do(t, request{method: http.MethodGet, path: "/callback?error=provider_not_allowed&state=" + state})
 	if page := tp.get(t); !strings.Contains(page, "does not allow this way") {
 		t.Errorf("page after a refused callback: %s", page)
+	}
+}
+
+func TestWrongCodeIsNamed(t *testing.T) {
+	tp := startPage(t)
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	if page := tp.get(t); !strings.Contains(page, "That code is wrong or has expired.") || !strings.Contains(page, "Code from the email") {
+		t.Errorf("page after a wrong code: %s", page)
+	}
+}
+
+// The region refuses the right code too during the wait that a wrong code starts, so the page asks
+// for the same code again, and that code then signs the person in.
+func TestCodeDuringAWaitAsksToWait(t *testing.T) {
+	tp := startPage(t)
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.region.verifyErr = &region.Refusal{Status: 429, Code: "code_blocked", RetryAfter: 2 * time.Second}
+	tp.post(t, "verify", url.Values{"code": {"123456"}})
+	if page := tp.get(t); !strings.Contains(page, "Wait a moment, then try the same code again.") || !strings.Contains(page, "Code from the email") {
+		t.Errorf("page during the wait: %s", page)
+	}
+	tp.region.verifyErr = nil
+	tp.post(t, "verify", url.Values{"code": {"123456"}})
+	if page := tp.get(t); !strings.Contains(page, "Name this device") {
+		t.Errorf("page after the wait: %s", page)
+	}
+}
+
+func TestRateLimitAsksToWait(t *testing.T) {
+	tp := startPage(t)
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.region.verifyErr = &region.Refusal{Status: 429, Code: "rate_limited", RetryAfter: 5 * time.Minute}
+	tp.post(t, "verify", url.Values{"code": {"123456"}})
+	if page := tp.get(t); !strings.Contains(page, "Wait a few minutes and try again.") {
+		t.Errorf("page over the rate limit: %s", page)
+	}
+}
+
+// The person typed no code in a single sign-on, so the page blames none.
+func TestRefusedSSOCodeBlamesNoTypedCode(t *testing.T) {
+	tp := startPage(t)
+	tp.get(t)
+	tp.post(t, "sso", url.Values{"provider": {"google"}})
+	tp.region.tradeErr = &region.Refusal{Status: 401, Code: "code_refused"}
+	tp.do(t, request{method: http.MethodGet, path: "/callback?code=c&state=" + tp.region.sso[0].State})
+	if page := tp.get(t); !strings.Contains(page, "The sign-in failed. Try again.") || strings.Contains(page, "That code") {
+		t.Errorf("page after a refused SSO code: %s", page)
 	}
 }
 
