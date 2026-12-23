@@ -69,7 +69,7 @@ func Items(in Input) []Item {
 	// organization from the enrollment can be one that the region no longer knows.
 	devices := in.AppOrigin + "/devices/own"
 	if s := in.Status; s != nil {
-		signIn = s.State == channel.StateNeedsSignIn
+		signIn = offersSignIn(s)
 		signedIn = isSignedIn(s)
 		update = s.UpdateAvailable
 	}
@@ -94,7 +94,8 @@ func Items(in Input) []Item {
 // blocked, the clock is off, the region cannot be reached, the organization paused the device, or
 // checks fail. It gives "" when nothing needs the person, also when the service refused this user
 // part, as in a session that is not at the console, and during a wait that the region asked for,
-// which the person cannot change. A needed sign-in has no line, as the Sign in item says it.
+// which the person cannot change. A needed sign-in has no line, as the Sign in item says it. An
+// account that did not sign the device in sees only what blocks its own sign-in.
 func problemOf(in Input, signedIn bool) string {
 	s := in.Status
 	switch {
@@ -102,9 +103,9 @@ func problemOf(in Input, signedIn bool) string {
 		return "Agent stopped"
 	case s == nil:
 		return ""
-	case s.State == channel.StateNeedsSignIn && in.Blocked:
+	case offersSignIn(s) && in.Blocked:
 		return "Sign-in blocked"
-	case s.State == channel.StateNeedsSignIn:
+	case offersSignIn(s):
 		return ""
 	case s.State == channel.StateClock:
 		return "Fix clock"
@@ -129,9 +130,15 @@ func IconOf(in Input) Icon {
 	return IconPlain
 }
 
-// isSignedIn tells whether a person signed the device in and has not asked to sign it out.
+// isSignedIn tells whether this account signed the device in and has not asked to sign it out.
 func isSignedIn(s *channel.Status) bool {
-	return s.State != channel.StateNeedsSignIn && s.State != channel.StateSigningOut
+	return !offersSignIn(s) && s.State != channel.StateSigningOut
+}
+
+// offersSignIn tells whether this account can sign the device in: nobody did, or another account
+// did, and then the sign-in page asks to confirm the move.
+func offersSignIn(s *channel.Status) bool {
+	return s.State == channel.StateNeedsSignIn || s.State == channel.StateOtherAccount
 }
 
 // CheckName cuts the name of a check to MaxCheckName characters.
@@ -158,7 +165,7 @@ func (w *Watch) Notices(s *channel.Status) []string {
 	if s == nil {
 		return nil
 	}
-	if s.State == channel.StateNeedsSignIn || s.State == channel.StateSigningOut {
+	if !isSignedIn(s) {
 		w.failing = nil
 		return nil
 	}

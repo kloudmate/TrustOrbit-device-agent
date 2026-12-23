@@ -47,6 +47,7 @@ func statuses() []*channel.Status {
 		{State: channel.StateOffline, FailingChecks: failing},
 		{State: channel.StateClock, FailingChecks: failing},
 		{State: channel.StateSigningOut, FailingChecks: failing},
+		{State: channel.StateOtherAccount},
 	}
 }
 
@@ -121,6 +122,9 @@ func TestMenuOfEachState(t *testing.T) {
 		{"offline before checks", Input{Status: &channel.Status{State: channel.StateOffline, FailingChecks: failing}}, signedIn(problem("Offline")), IconWarning},
 		{"paused before checks", Input{Status: &channel.Status{State: channel.StatePaused, FailingChecks: failing}}, signedIn(problem("Paused")), IconWarning},
 		{"signing out", Input{Status: &channel.Status{State: channel.StateSigningOut, FailingChecks: failing}}, bare, IconPlain},
+		{"signed in by another account", Input{Status: &channel.Status{State: channel.StateOtherAccount}}, signIn, IconPlain},
+		{"signed in by another account, sign-in blocked", Input{Status: &channel.Status{State: channel.StateOtherAccount}, Blocked: true},
+			append([]line{problem("Sign-in blocked")}, signIn...), IconWarning},
 	}
 	for _, c := range cases {
 		c.in.AppOrigin = app
@@ -262,6 +266,9 @@ func TestNotices(t *testing.T) {
 		{"starts failing after a pass", reporting(lock), []string{"Screen lock"}},
 		{"signing out", &channel.Status{State: channel.StateSigningOut, FailingChecks: []region.FailingCheck{lock}}, nil},
 		{"first answer after the next sign-in: old failures", reporting(lock, disk), nil},
+		{"passes before a move", reporting(lock), nil},
+		{"moved to another account", &channel.Status{State: channel.StateOtherAccount}, nil},
+		{"first answer after a move back: old failures", reporting(lock, disk), nil},
 	}
 	var w Watch
 	for _, step := range steps {

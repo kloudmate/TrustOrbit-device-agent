@@ -45,7 +45,9 @@ The menu is short, top to bottom:
 - **Sign in** or **Sign out**. "Sign out" asks to confirm, and the service deletes the device token only after TrustOrbit has recorded the sign-out, which the Owners and Admins then see.
 - **Quit** closes the menu until the next login. The service keeps reading and reporting.
 
-The icon is a ring. It shows a "!" inside the ring whenever the problem line shows, and while the device needs a sign-in. On macOS both icons take the color of the menu bar. On Windows they are black on a light taskbar and white on a dark one.
+While one account of the device is signed in, another account at the console sees only My devices, Sign in and Quit. Its menu says nothing about the sign-in of the first account: no checks, no update, no organization and no device name. The only problem lines it can show are "Agent stopped" and "Sign-in blocked". The sign-in page does not open by itself there. Sign in starts a move: TrustOrbit asks to confirm it when the device reports for another person, and the first sign-in holds until the move is confirmed. After the move, the first account sees this shorter menu.
+
+The icon is a ring. It shows a "!" inside the ring whenever the problem line shows, and while the device needs a sign-in. It shows no "!" only because another account is signed in. On macOS both icons take the color of the menu bar. On Windows they are black on a light taskbar and white on a dark one.
 
 When a check starts failing, the agent shows one notification that names only the check. After a Check now, a sign-in or a sign-out, the menu reads the status again within seconds.
 

@@ -192,10 +192,11 @@ func (a *agent) poll(ctx context.Context) {
 	if offer {
 		a.openSignIn(ctx)
 	}
-	if err == nil && status.State == channel.StateNeedsSignIn {
+	switch {
+	case err != nil:
+	case status.State == channel.StateNeedsSignIn || status.State == channel.StateOtherAccount:
 		a.lock.signedOut()
-	}
-	if err == nil && status.State != channel.StateNeedsSignIn {
+	default:
 		a.sendSessionLock(ctx)
 	}
 	a.refreshMenu()
