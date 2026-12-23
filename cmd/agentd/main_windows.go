@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows/svc"
+
+	"github.com/kloudmate/trustorbit-device-agent/internal/store"
 )
 
 // serviceName is the name under which the installer registers the service.
@@ -45,7 +47,7 @@ func runService(serve func(context.Context) error) error {
 // fails the install.
 func installStep(args []string) (func() error, bool) {
 	if len(args) == 1 && args[0] == "prepare" {
-		return prepareInstall, true
+		return func() error { return prepareInstall(store.Prepare, openInstalledService) }, true
 	}
 	return nil, false
 }

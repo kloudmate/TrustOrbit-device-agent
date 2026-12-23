@@ -16,6 +16,12 @@ type fakeRecovery struct {
 	nonCrash    *bool
 	actionsErr  error
 	nonCrashErr error
+	closed      bool
+}
+
+func (f *fakeRecovery) Close() error {
+	f.closed = true
+	return nil
 }
 
 func (f *fakeRecovery) SetRecoveryActions(a []mgr.RecoveryAction, reset uint32) error {
@@ -62,9 +68,52 @@ func TestRecoveryReturnsEachRefusal(t *testing.T) {
 // A restart action needs SERVICE_START on the handle as well as SERVICE_CHANGE_CONFIG: without it
 // the install step failed with "Access is denied" on a real install.
 func TestRecoveryOpensTheServiceWithTheRightToStartIt(t *testing.T) {
-	for _, right := range []uint32{windows.SERVICE_CHANGE_CONFIG, windows.SERVICE_START} {
-		if recoveryAccess&right != right {
-			t.Errorf("recoveryAccess %#x lacks %#x", recoveryAccess, right)
+	f := &fakeRecovery{}
+	var access uint32
+	err := recoverService(func(a uint32) (openedService, error) {
+		access = a
+		return f, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := uint32(windows.SERVICE_CHANGE_CONFIG | windows.SERVICE_START); access != want {
+		t.Errorf("the service opened with access %#x, want %#x", access, want)
+	}
+	if f.actions == nil || !f.closed {
+		t.Errorf("recovery set %v, service closed %v, want both", f.actions != nil, f.closed)
+	}
+}
+
+func TestPrepareInstallPreparesTheStoreThenSetsTheRecovery(t *testing.T) {
+	refused := errors.New("refused")
+	cases := []struct {
+		name            string
+		store, open     error
+		wantErr         error
+		opened, recover bool
+	}{
+		{"both steps", nil, nil, nil, true, true},
+		{"a refused store", refused, nil, refused, false, false},
+		{"a refused service", nil, refused, refused, true, false},
+	}
+	for _, c := range cases {
+		f := &fakeRecovery{}
+		prepared, opened := false, false
+		err := prepareInstall(
+			func() error { prepared = true; return c.store },
+			func(uint32) (openedService, error) {
+				opened = true
+				if !prepared {
+					t.Errorf("%s: the service opened before the store was prepared", c.name)
+				}
+				if c.open != nil {
+					return nil, c.open
+				}
+				return f, nil
+			})
+		if !errors.Is(err, c.wantErr) || !prepared || opened != c.opened || (f.actions != nil) != c.recover {
+			t.Errorf("%s: error %v, store prepared %v, service opened %v, recovery set %v", c.name, err, prepared, opened, f.actions != nil)
 		}
 	}
 }

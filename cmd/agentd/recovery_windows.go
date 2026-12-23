@@ -6,8 +6,6 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/svc/mgr"
-
-	"github.com/kloudmate/trustorbit-device-agent/internal/store"
 )
 
 // The recovery of the service, from LLD 2.11: restart after 60 seconds, 60 seconds, then 300
@@ -31,6 +29,11 @@ type recoveryService interface {
 	SetRecoveryActionsOnNonCrashFailures(flag bool) error
 }
 
+type openedService interface {
+	recoveryService
+	Close() error
+}
+
 // configureRecovery sets the recovery here, not in the installer: the Windows Installer failure
 // actions table refuses a restart action (error 1939), and the Util extension is not in the package.
 // The flag makes an exit with a non-zero code count as a failure, which the service uses to end
@@ -45,29 +48,40 @@ func configureRecovery(s recoveryService) error {
 	return nil
 }
 
-// recoverService opens the installed service with the right to change its configuration.
-func recoverService() error {
-	m, err := mgr.Connect()
+// recoverService opens the service with recoveryAccess and sets its recovery.
+func recoverService(open func(access uint32) (openedService, error)) error {
+	s, err := open(recoveryAccess)
 	if err != nil {
 		return err
 	}
-	defer m.Disconnect()
-	name, err := windows.UTF16PtrFromString(serviceName)
-	if err != nil {
-		return err
-	}
-	h, err := windows.OpenService(m.Handle, name, recoveryAccess)
-	if err != nil {
-		return fmt.Errorf("open the service: %w", err)
-	}
-	s := &mgr.Service{Name: serviceName, Handle: h}
 	defer s.Close()
 	return configureRecovery(s)
 }
 
-func prepareInstall() error {
-	if err := store.Prepare(); err != nil {
+// openInstalledService opens the service that the installer registered. mgr.OpenService asks for
+// every right, so the access goes to the Windows call itself.
+func openInstalledService(access uint32) (openedService, error) {
+	m, err := mgr.Connect()
+	if err != nil {
+		return nil, fmt.Errorf("connect to the service control manager: %w", err)
+	}
+	defer m.Disconnect()
+	name, err := windows.UTF16PtrFromString(serviceName)
+	if err != nil {
+		return nil, err
+	}
+	h, err := windows.OpenService(m.Handle, name, access)
+	if err != nil {
+		return nil, fmt.Errorf("open the service: %w", err)
+	}
+	return &mgr.Service{Name: serviceName, Handle: h}, nil
+}
+
+// prepareInstall prepares the store first, so a store folder that breaks the rule of the store
+// fails the install before the service is touched.
+func prepareInstall(prepareStore func() error, open func(access uint32) (openedService, error)) error {
+	if err := prepareStore(); err != nil {
 		return err
 	}
-	return recoverService()
+	return recoverService(open)
 }
