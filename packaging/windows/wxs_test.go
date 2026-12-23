@@ -61,9 +61,9 @@ func source(t *testing.T) node {
 	return root
 }
 
-// The service of LLD 2.11: LocalSystem, start automatic, the event source of internal/logs, and the
-// restart after 60 seconds, 60 seconds, then 300 seconds, reset after one day.
-func TestTheServiceRunsAsLocalSystemAndRestarts(t *testing.T) {
+// The service of LLD 2.11: LocalSystem, start automatic and the event source of internal/logs. The
+// restart actions are set by prepare, see cmd/agentd.
+func TestTheServiceRunsAsLocalSystem(t *testing.T) {
 	root := source(t)
 	service := root.one(t, "ServiceInstall")
 	for attr, want := range map[string]string{"Name": "TrustOrbitAgent", "Account": "LocalSystem", "Start": "auto", "Type": "ownProcess"} {
@@ -71,19 +71,8 @@ func TestTheServiceRunsAsLocalSystemAndRestarts(t *testing.T) {
 			t.Errorf("ServiceInstall %s = %q, want %q", attr, got, want)
 		}
 	}
-	actions := service.one(t, "ServiceConfigFailureActions")
-	if actions.attr("ResetPeriod") != "86400" {
-		t.Errorf("failure count resets after %s seconds, want 86400", actions.attr("ResetPeriod"))
-	}
-	var delays []string
-	for _, f := range actions.all("Failure") {
-		if f.attr("Action") != "restart" {
-			t.Errorf("failure action %q, want restart", f.attr("Action"))
-		}
-		delays = append(delays, f.attr("Delay"))
-	}
-	if strings.Join(delays, ",") != "60000,60000,300000" {
-		t.Errorf("restart delays %v, want 60000,60000,300000", delays)
+	if n := len(root.all("ServiceConfigFailureActions")); n != 0 {
+		t.Errorf("%d ServiceConfigFailureActions, want 0: Windows Installer refuses a restart action, so prepare sets the recovery", n)
 	}
 	control := root.one(t, "ServiceControl")
 	if control.attr("Name") != "TrustOrbitAgent" || control.attr("Start") != "install" || control.attr("Remove") != "uninstall" {
@@ -161,7 +150,7 @@ func TestTheInstallerPreparesAndRemovesTheStore(t *testing.T) {
 		}
 	}
 	step := root.one(t, "Custom", "Action", "PrepareStore")
-	if step.attr("Before") != "StartServices" || step.attr("Condition") != `NOT REMOVE~="ALL"` {
+	if step.attr("After") != "InstallServices" || step.attr("Before") != "" || step.attr("Condition") != `NOT REMOVE~="ALL"` {
 		t.Errorf("PrepareStore runs %v", step.Attrs)
 	}
 	store := root.one(t, "Directory", "Id", "StoreFolder")

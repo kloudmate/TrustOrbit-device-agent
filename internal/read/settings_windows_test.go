@@ -157,9 +157,27 @@ func TestScreenLock(t *testing.T) {
 			set(v, desktopPolicy, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
 			set(v, desktopPolicy, "ScreenSaveTimeOut", "300")
 		}, "on after 5"},
-		{"the machine inactivity policy wins over the person", func(v map[string]map[string]any) {
+		{"an inactivity policy with no screen saver chosen", func(v map[string]map[string]any) {
 			set(v, machinePolicy, "InactivityTimeoutSecs", uint64(600))
 		}, "on after 10"},
+		{"a secure screen saver that locks before the inactivity policy", func(v map[string]map[string]any) {
+			set(v, machinePolicy, "InactivityTimeoutSecs", uint64(1800))
+			set(v, desktop, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
+			set(v, desktop, "ScreenSaveTimeOut", "600")
+		}, "on after 10"},
+		{"an inactivity policy that locks before the screen saver", func(v map[string]map[string]any) {
+			set(v, machinePolicy, "InactivityTimeoutSecs", uint64(300))
+			set(v, desktop, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
+		}, "on after 5"},
+		{"an inactivity policy over a day with a secure screen saver", func(v map[string]map[string]any) {
+			set(v, machinePolicy, "InactivityTimeoutSecs", uint64(2*86400))
+			set(v, desktop, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
+		}, "on after 15"},
+		{"an inactivity policy with a secure screen saver of no readable timeout", func(v map[string]map[string]any) {
+			set(v, machinePolicy, "InactivityTimeoutSecs", uint64(1800))
+			set(v, desktop, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
+			set(v, desktop, "ScreenSaveTimeOut", "soon")
+		}, "on after 30"},
 		{"an inactivity policy of 0 sets no lock", func(v map[string]map[string]any) {
 			set(v, machinePolicy, "InactivityTimeoutSecs", uint64(0))
 			set(v, desktop, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
@@ -404,5 +422,54 @@ func TestReadOutputCarriesThePersonValues(t *testing.T) {
 	before := readOutput(context.Background(), sys, Input{})
 	if before.Reads.ScreenLock != nil || before.Person.Read {
 		t.Errorf("before the sign-in: %s, %+v, want null", lockText(before.Reads.ScreenLock), before.Person)
+	}
+}
+
+// The person's own lock is what stands after a logoff, so the policy never takes its place.
+func TestThePolicyLeavesTheKeptValues(t *testing.T) {
+	values := windows11Home()
+	set(values, personHive+`\Control Panel\Desktop`, "SCRNSAVE.EXE", `C:\Windows\system32\scrnsave.scr`)
+	set(values, `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, "InactivityTimeoutSecs", uint64(300))
+	got := readSettings(newRegistry(values), personInput{person: personSID})
+	if lockText(got.screenLock) != "on after 5" {
+		t.Errorf("a policy of 5 and a screen saver of 15 gave %s", lockText(got.screenLock))
+	}
+	if !got.person.read || lockText(got.person.screenLock) != "on after 15" {
+		t.Errorf("values to keep %+v, want the screen saver of 15", got.person)
+	}
+}
+
+func TestAnUnreadablePersonLockUnderAPolicyIsNull(t *testing.T) {
+	kept := personValues{read: true, screenLock: &report.ScreenLock{On: true, Minutes: minutes(10)}}
+	for _, key := range []string{personHive + `\Control Panel\Desktop`, personHive} {
+		values := windows11Home()
+		set(values, `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, "InactivityTimeoutSecs", uint64(1800))
+		reg := newRegistry(values)
+		reg.failing[key] = true
+		got := readSettings(reg, personInput{person: personSID, kept: kept})
+		if got.screenLock != nil {
+			t.Errorf("%s unreadable under a policy of 30 gave %s, want null", key, lockText(got.screenLock))
+		}
+		if got.person != kept {
+			t.Errorf("%s unreadable changed the kept values to %+v", key, got.person)
+		}
+	}
+}
+
+func TestScreenLockKeptLockBeforeThePolicy(t *testing.T) {
+	values := windows11Home()
+	for key := range values {
+		if strings.HasPrefix(key, personHive) {
+			delete(values, key)
+		}
+	}
+	set(values, `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System`, "InactivityTimeoutSecs", uint64(1800))
+	kept := personValues{read: true, screenLock: &report.ScreenLock{On: true, Minutes: minutes(5)}}
+	got := readSettings(newRegistry(values), personInput{person: personSID, kept: kept})
+	if lockText(got.screenLock) != "on after 5" {
+		t.Errorf("logged off with a policy of 30 and a kept lock of 5 gave %s", lockText(got.screenLock))
+	}
+	if got.person != kept {
+		t.Errorf("the policy changed the kept values to %+v", got.person)
 	}
 }

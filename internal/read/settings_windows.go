@@ -53,8 +53,10 @@ type settingsReads struct {
 type hiveState int
 
 const (
-	// hiveUnknown: no person signed the device in, or the hive cannot be looked up.
-	hiveUnknown hiveState = iota
+	// hiveNone: no person signed the device in.
+	hiveNone hiveState = iota
+	// hiveUnreadable: the hive cannot be looked up.
+	hiveUnreadable
 	hiveLoaded
 	// hiveUnloaded: the person is logged off, so the kept values stand.
 	hiveUnloaded
@@ -65,12 +67,12 @@ var sidPattern = regexp.MustCompile(`^S-1-[0-9]+(-[0-9]+)+$`)
 
 func hiveOf(reg registryView, person string) hiveState {
 	if !sidPattern.MatchString(person) {
-		return hiveUnknown
+		return hiveNone
 	}
 	exists, err := reg.keyExists(`HKU\` + person)
 	switch {
 	case err != nil:
-		return hiveUnknown
+		return hiveUnreadable
 	case exists:
 		return hiveLoaded
 	default:
@@ -92,15 +94,21 @@ func readSettings(reg registryView, in personInput) settingsReads {
 		}
 	}
 	fresh := hive == hiveLoaded && personErr == nil
+	// The person can have a lock sooner than the policy, so the policy alone would be a guess.
+	personUnreadable := hive == hiveUnreadable || personErr != nil
 
-	if lock, policy, err := machineLockPolicy(reg); err == nil {
+	if lock, policy, err := machineLockPolicy(reg); err == nil && !personUnreadable {
+		var person *report.ScreenLock
 		switch {
-		case policy:
-			out.screenLock = lock
 		case fresh:
-			out.screenLock = personLock
+			person = personLock
 		case kept:
-			out.screenLock = in.kept.screenLock
+			person = in.kept.screenLock
+		}
+		if policy {
+			out.screenLock = sooner(lock, person)
+		} else {
+			out.screenLock = person
 		}
 	}
 	return out
@@ -121,7 +129,7 @@ func autoUpdatesOf(reg registryView) *bool {
 }
 
 // machineLockPolicy reads InactivityTimeoutSecs. A value above 0 locks the device for each person,
-// so it wins over the screen saver of the person. 0 or no value sets no lock.
+// whatever the screen saver of the person. 0 or no value sets no lock.
 func machineLockPolicy(reg registryView) (*report.ScreenLock, bool, error) {
 	seconds, err := optionalInteger(reg, inactivityPolicyKey, "InactivityTimeoutSecs")
 	if err != nil || seconds == 0 {
@@ -171,6 +179,19 @@ func personScreenLock(reg registryView, hive string) (*report.ScreenLock, error)
 		return &report.ScreenLock{On: true}, nil
 	}
 	return lockAfter(seconds), nil
+}
+
+// sooner gives the machine policy lock, or the lock of the person when it is on with fewer
+// minutes. Windows locks at whichever comes first, so the policy alone could fail a device that
+// locks sooner.
+func sooner(policy, person *report.ScreenLock) *report.ScreenLock {
+	if person == nil || !person.On || person.Minutes == nil {
+		return policy
+	}
+	if policy.Minutes == nil || *person.Minutes < *policy.Minutes {
+		return person
+	}
+	return policy
 }
 
 // lockAfter gives the lock after an idle time in seconds, in whole minutes rounded up, so a lock
