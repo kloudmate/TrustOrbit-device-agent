@@ -459,7 +459,23 @@ func clampInterval(hours int) int {
 	return min(max(hours, minIntervalHours), maxIntervalHours)
 }
 
-func (s *Service) Status() channel.Status {
+// SignedIn tells whether the service holds the enrollment of a person.
+func (s *Service) SignedIn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.enrollment != nil
+}
+
+// signedInBy tells whether the peer has the account that signed the device in. The caller holds the
+// lock and has checked that an enrollment exists.
+func (s *Service) signedInBy(peer channel.Peer) bool {
+	return peer.Account != "" && peer.Account == s.enrollment.LocalAccount
+}
+
+// Status gives each account what the sign-in page needs, and the rest of the enrollment only to the
+// account that signed the device in. A sign-out on its way shows to each account, as no account can
+// sign the device in from the menu until the region confirms it.
+func (s *Service) Status(peer channel.Peer) channel.Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	status := channel.Status{
@@ -468,16 +484,22 @@ func (s *Service) Status() channel.Status {
 		PublicKey:           base64.RawURLEncoding.EncodeToString(s.Identity.PrivateKey.Public().(ed25519.PublicKey)),
 		DefaultName:         s.DefaultName,
 	}
-	if e := s.enrollment; e != nil {
+	e := s.enrollment
+	switch {
+	case e == nil:
+		return status
+	case e.SigningOut:
+		status.State = channel.StateSigningOut
+	case !s.signedInBy(peer):
+		status.State = channel.StateOtherAccount
+	}
+	if s.signedInBy(peer) {
 		status.DeviceName = e.DeviceName
 		status.OrganizationID = e.OrganizationID
 		status.OrganizationName = e.OrganizationName
 		status.LatestVersion = e.LatestVersion
 		status.UpdateAvailable = report.Newer(e.LatestVersion, report.AgentVersion)
 		status.FailingChecks = e.FailingChecks
-		if e.SigningOut {
-			status.State = channel.StateSigningOut
-		}
 	}
 	return status
 }
@@ -547,7 +569,7 @@ func (s *Service) KeepSessionLock(peer channel.Peer, lock read.SessionLock) erro
 	switch {
 	case s.enrollment == nil:
 		return errors.New("no person signed the device in")
-	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
+	case !s.signedInBy(peer):
 		return errors.New("the peer is not the person who signed the device in")
 	}
 	changed, err := s.keepLock(lock)
@@ -586,7 +608,7 @@ func (s *Service) SignOut(peer channel.Peer) error {
 	switch {
 	case s.enrollment == nil:
 		return errors.New("no person signed the device in")
-	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
+	case !s.signedInBy(peer):
 		s.Logger.Warn("sign-out refused", "cause", "peer_account")
 		return errors.New("the peer is not the person who signed the device in")
 	case s.enrollment.SigningOut:
@@ -622,7 +644,7 @@ func (s *Service) CheckNow(peer channel.Peer, lock *read.SessionLock) error {
 	switch {
 	case s.enrollment == nil:
 		return errors.New("no person signed the device in")
-	case peer.Account == "" || peer.Account != s.enrollment.LocalAccount:
+	case !s.signedInBy(peer):
 		s.Logger.Warn("check now refused", "cause", "peer_account")
 		return errors.New("the peer is not the person who signed the device in")
 	case s.enrollment.SigningOut:

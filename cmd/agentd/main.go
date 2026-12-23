@@ -89,7 +89,7 @@ func serve(ctx context.Context, logger *slog.Logger) error {
 	}()
 	ran := make(chan error, 1)
 	go func() { ran <- s.Run(ctx) }()
-	logger.Info("service started", "signed_in", s.Status().State != channel.StateNeedsSignIn)
+	logger.Info("service started", "signed_in", s.SignedIn())
 	// A dead channel stops the whole process, so the service manager starts it again and a person
 	// can still sign in.
 	select {

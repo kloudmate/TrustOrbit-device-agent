@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -141,6 +142,8 @@ type fakeHandler struct {
 	// refuseCheck makes the handler refuse each Check now.
 	refuseCheck bool
 	block       chan struct{}
+	// statuses are the accounts of the peers that asked for the status.
+	statuses []string
 }
 
 type keptLock struct {
@@ -148,10 +151,13 @@ type keptLock struct {
 	lock    read.SessionLock
 }
 
-func (h *fakeHandler) Status() Status {
+func (h *fakeHandler) Status(peer Peer) Status {
 	if h.block != nil {
 		<-h.block
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.statuses = append(h.statuses, peer.Account)
 	return Status{State: StateReporting, HardwareFingerprint: strings.Repeat("a", 64), PublicKey: "pk"}
 }
 
@@ -262,6 +268,28 @@ func TestNoRequestReturnsTheTokenOrTheKey(t *testing.T) {
 	}
 	if len(handler.stored) != 1 || handler.stored[0].DeviceToken != secretToken {
 		t.Errorf("stored %v", handler.stored)
+	}
+}
+
+// The status is for the account that the system names, and a peer that is not at the console gets
+// none.
+func TestStatusIsForTheAccountOfThePeer(t *testing.T) {
+	handler := &fakeHandler{}
+	ln := startServer(t, handler)
+	second := admitted
+	second.Account, second.ConsoleAccount = "502", "502"
+	away := admitted
+	away.ConsoleAccount = "502"
+	for _, peer := range []Peer{admitted, second} {
+		if answer, raw := exchange(t, ln.dial(peer), `{"kind":"status"}`); answer.Status == nil {
+			t.Errorf("answer to account %s: %s", peer.Account, raw)
+		}
+	}
+	if answer, _ := exchange(t, ln.dial(away), `{"kind":"status"}`); answer.Error != ErrorPeerRejected || answer.Status != nil {
+		t.Errorf("answer to a peer that is not at the console: %+v", answer)
+	}
+	if want := []string{"501", "502"}; !reflect.DeepEqual(handler.statuses, want) {
+		t.Errorf("status asked for accounts %v, want %v", handler.statuses, want)
 	}
 }
 

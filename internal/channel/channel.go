@@ -59,6 +59,9 @@ const (
 	StateClock       = "clock"
 	// StateSigningOut holds from the request to sign out until the region confirms it.
 	StateSigningOut = "signing_out"
+	// StateOtherAccount answers an account that is not the one that signed the device in, whatever
+	// the service does with the reports. That account can sign the device in and so move it.
+	StateOtherAccount = "other_account"
 )
 
 // Refusal is an answer of the service with an error: the service answered, and refused.
@@ -106,6 +109,8 @@ type TokenRequest struct {
 	SessionLock *read.SessionLock `json:"sessionLock,omitempty"`
 }
 
+// Status is the device as the asking account may see it. The names, the organization, the version
+// and the failing checks are only for the account that signed the device in.
 type Status struct {
 	State               string `json:"state"`
 	HardwareFingerprint string `json:"hardwareFingerprint"`
@@ -205,7 +210,7 @@ type Listener interface {
 
 // Handler serves the requests of an admitted peer.
 type Handler interface {
-	Status() Status
+	Status(peer Peer) Status
 	Sign(SignRequest) (string, error)
 	StoreToken(peer Peer, token TokenRequest) error
 	// KeepSessionLock keeps the screen lock of the session of the peer. It refuses a peer that is not
@@ -309,7 +314,7 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput, rejected *rejectio
 	}
 	switch req.Kind {
 	case KindStatus:
-		status := in.Handler.Status()
+		status := in.Handler.Status(peer)
 		return Answer{Status: &status}
 	case KindSign:
 		signature, err := in.Handler.Sign(*req.Sign)

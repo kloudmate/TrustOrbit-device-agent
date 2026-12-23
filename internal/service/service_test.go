@@ -161,7 +161,11 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
-var console = channel.Peer{Account: "501", ConsoleAccount: "501", Path: "/user/part"}
+var (
+	console = channel.Peer{Account: "501", ConsoleAccount: "501", Path: "/user/part"}
+	// second is another account of the device, at the console after the first.
+	second = channel.Peer{Account: "502", ConsoleAccount: "502", Path: "/user/part"}
+)
 
 func (w *world) enroll(t *testing.T) {
 	t.Helper()
@@ -189,8 +193,8 @@ func TestNothingBeforeTheFirstSignIn(t *testing.T) {
 	if w.region.count() != 0 {
 		t.Errorf("%d reports before the first sign-in", w.region.count())
 	}
-	if w.service.Status().State != channel.StateNeedsSignIn {
-		t.Errorf("state %s", w.service.Status().State)
+	if w.service.Status(console).State != channel.StateNeedsSignIn {
+		t.Errorf("state %s", w.service.Status(console).State)
 	}
 }
 
@@ -316,8 +320,8 @@ func TestRevokedTokenIsDropped(t *testing.T) {
 	w.enroll(t)
 	w.region.answer(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeEnrolled)
-	if w.service.Status().State != channel.StateNeedsSignIn {
-		t.Errorf("state %s after a 401", w.service.Status().State)
+	if w.service.Status(console).State != channel.StateNeedsSignIn {
+		t.Errorf("state %s after a 401", w.service.Status(console).State)
 	}
 	if saved, _ := store.New(w.vault).Enrollment(); saved != nil {
 		t.Error("the revoked token stayed in the store")
@@ -339,7 +343,7 @@ func TestGoneEnrollmentIsDropped(t *testing.T) {
 	w.service.Logger = slog.New(slog.NewTextHandler(&lines, nil))
 	w.region.answer(404, `{"error":{"code":"not_found","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeEnrolled)
-	status := w.service.Status()
+	status := w.service.Status(console)
 	if status.State != channel.StateNeedsSignIn || status.OrganizationID != "" {
 		t.Errorf("status %+v after a 404", status)
 	}
@@ -381,7 +385,7 @@ func TestOtherRefusalsKeepTheToken(t *testing.T) {
 		w.region.answer(c.status, c.body)
 		w.region.header = c.header
 		w.service.cycle(context.Background(), wakeEnrolled)
-		if got := w.service.Status().State; got != c.state {
+		if got := w.service.Status(console).State; got != c.state {
 			t.Errorf("%d: state %s, want %s", c.status, got, c.state)
 		}
 		if saved, _ := store.New(w.vault).Enrollment(); saved == nil {
@@ -451,7 +455,7 @@ func TestStatus(t *testing.T) {
 	w.region.answer(200, `{"intervalHours":24,"latestVersion":"9.0.0"}`)
 	w.enroll(t)
 	w.service.cycle(context.Background(), wakeEnrolled)
-	status := w.service.Status()
+	status := w.service.Status(console)
 	if !status.UpdateAvailable || status.LatestVersion != "9.0.0" || status.State != channel.StateReporting {
 		t.Errorf("status %+v", status)
 	}
@@ -465,6 +469,80 @@ func TestStatus(t *testing.T) {
 	text, _ := json.Marshal(status)
 	if strings.Contains(string(text), token[3:]) {
 		t.Error("status holds the device token")
+	}
+}
+
+// An account that did not sign the device in learns that another account did, and gets the values
+// that its own sign-in needs. It gets nothing else of the enrollment, whatever the reports do, and
+// the answer to the first account stays whole.
+func TestStatusOfASecondAccount(t *testing.T) {
+	w := newWorld(t)
+	first := w.service.Status(console)
+	if got := w.service.Status(second); !reflect.DeepEqual(got, first) || got.State != channel.StateNeedsSignIn {
+		t.Errorf("status %+v of a device that nobody signed in", got)
+	}
+	want := channel.Status{
+		State:               channel.StateOtherAccount,
+		HardwareFingerprint: hardwareFingerprint,
+		PublicKey:           first.PublicKey,
+		DefaultName:         "Anna's MacBook",
+	}
+	w.enroll(t)
+	w.region.answer(200, `{"intervalHours":24,"latestVersion":"9.0.0","failingChecks":[{"checkId":"chk_2a3b4c5d6e7f8h","name":"Screen lock"}]}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	for _, state := range []string{channel.StateReporting, channel.StatePaused, channel.StateOffline, channel.StateClock} {
+		w.service.state = state
+		for _, peer := range []channel.Peer{second, {}} {
+			if got := w.service.Status(peer); !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: status %+v of peer %+v, want %+v", state, got, peer, want)
+			}
+		}
+		got := w.service.Status(console)
+		if got.State != state || got.OrganizationID != orgID || got.OrganizationName != "Example" || got.DeviceName != "Anna's MacBook" || !got.UpdateAvailable || len(got.FailingChecks) != 1 {
+			t.Errorf("%s: status %+v of the first account", state, got)
+		}
+	}
+	if err := w.service.SignOut(console); err != nil {
+		t.Fatal(err)
+	}
+	want.State = channel.StateSigningOut
+	if got := w.service.Status(second); !reflect.DeepEqual(got, want) {
+		t.Errorf("status %+v during the sign-out, want %+v", got, want)
+	}
+}
+
+// The read of the status and the signature of a second account change nothing for the first one, as
+// when the second person cancels the move. Its token makes it the account that signed the device in,
+// and the first account is then the other one.
+func TestMoveToASecondAccount(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	before := w.service.Status(console)
+	w.service.Status(second)
+	if _, err := w.service.Sign(channel.SignRequest{OrganizationID: orgID, SessionHash: strings.Repeat("0", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.DeviceToken != token || saved.LocalAccount != console.Account {
+		t.Errorf("stored %+v before the move", saved)
+	}
+	if got := w.service.Status(console); !reflect.DeepEqual(got, before) {
+		t.Errorf("status %+v of the first account before the move, want %+v", got, before)
+	}
+	newToken := "us.ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqponmlkj"
+	if err := w.service.StoreToken(second, channel.TokenRequest{
+		DeviceToken: newToken, OrganizationID: orgID, OrganizationName: "Example", DeviceID: deviceID, DeviceName: "Ben's MacBook", IntervalHours: 24,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.DeviceToken != newToken || saved.LocalAccount != second.Account {
+		t.Errorf("stored %+v after the move", saved)
+	}
+	if got := w.service.Status(second); got.State != channel.StateReporting || got.DeviceName != "Ben's MacBook" {
+		t.Errorf("status %+v of the second account after the move", got)
+	}
+	if got := w.service.Status(console); got.State != channel.StateOtherAccount || got.DeviceName != "" || got.OrganizationID != "" {
+		t.Errorf("status %+v of the first account after the move", got)
 	}
 }
 
@@ -514,8 +592,8 @@ func TestAnswerOfAnOldTokenKeepsTheNewOne(t *testing.T) {
 		w.region.answer(status, `{"error":{"code":"not_found","requestId":"r"}}`)
 		w.service.send(context.Background(), enrollment, built, "key")
 		saved, _ := store.New(w.vault).Enrollment()
-		if saved == nil || saved.DeviceToken != newToken || w.service.Status().State != channel.StateReporting {
-			t.Errorf("%d for the old token changed the new enrollment: %+v %s", status, saved, w.service.Status().State)
+		if saved == nil || saved.DeviceToken != newToken || w.service.Status(console).State != channel.StateReporting {
+			t.Errorf("%d for the old token changed the new enrollment: %+v %s", status, saved, w.service.Status(console).State)
 		}
 	}
 }
@@ -538,8 +616,8 @@ func TestTooManyReportsHoldsTheTicks(t *testing.T) {
 	}
 	w.now = w.now.Add(20 * time.Minute)
 	w.service.cycle(context.Background(), wakeRetry)
-	if w.region.count() != 2 || w.service.Status().State != channel.StateReporting {
-		t.Errorf("no report after the wait: %d %s", w.region.count(), w.service.Status().State)
+	if w.region.count() != 2 || w.service.Status(console).State != channel.StateReporting {
+		t.Errorf("no report after the wait: %d %s", w.region.count(), w.service.Status(console).State)
 	}
 }
 
@@ -589,7 +667,7 @@ func TestNoAnswerHoldsTheTokenOrTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status := w.service.Status()
+	status := w.service.Status(console)
 	text, _ := json.Marshal([]channel.Answer{{Status: &status}, {Signature: signature}, {Stored: true}})
 	secrets := []string{token[3:], base64.RawURLEncoding.EncodeToString(w.service.Identity.PrivateKey.Seed()),
 		base64.StdEncoding.EncodeToString(w.service.Identity.PrivateKey.Seed())}
@@ -793,13 +871,13 @@ const failingAnswer = `{"intervalHours":24,"latestVersion":"0.1.0","failingCheck
 func TestFailingChecksFollowTheLastAnswer(t *testing.T) {
 	w := newWorld(t)
 	w.enroll(t)
-	if got := w.service.Status().FailingChecks; got != nil {
+	if got := w.service.Status(console).FailingChecks; got != nil {
 		t.Errorf("failing checks %v before any answer", got)
 	}
 	w.region.answer(200, failingAnswer)
 	w.service.cycle(context.Background(), wakeEnrolled)
 	want := []region.FailingCheck{{CheckID: "chk_2a3b4c5d6e7f8g", Name: "Screen lock"}}
-	if got := w.service.Status().FailingChecks; !reflect.DeepEqual(got, want) {
+	if got := w.service.Status(console).FailingChecks; !reflect.DeepEqual(got, want) {
 		t.Errorf("failing checks %v, want %v", got, want)
 	}
 	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !reflect.DeepEqual(saved.FailingChecks, want) {
@@ -807,12 +885,12 @@ func TestFailingChecksFollowTheLastAnswer(t *testing.T) {
 	}
 	w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0","failingChecks":[]}`)
 	w.service.cycle(context.Background(), wakeRetry)
-	if got := w.service.Status().FailingChecks; got == nil || len(got) != 0 {
+	if got := w.service.Status(console).FailingChecks; got == nil || len(got) != 0 {
 		t.Errorf("failing checks %#v after all pass", got)
 	}
 	w.region.answer(401, `{"error":{"code":"unauthenticated","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeRetry)
-	if got := w.service.Status().FailingChecks; got != nil {
+	if got := w.service.Status(console).FailingChecks; got != nil {
 		t.Errorf("failing checks %v after the token was dropped", got)
 	}
 }
@@ -832,7 +910,7 @@ func TestSignOutDropsTheTokenOnlyAfterTheRegionConfirms(t *testing.T) {
 	default:
 		t.Fatal("the sign-out did not wake the service")
 	}
-	if got := w.service.Status().State; got != channel.StateSigningOut {
+	if got := w.service.Status(console).State; got != channel.StateSigningOut {
 		t.Errorf("state %s after the request", got)
 	}
 	w.region.answer(503, `{"error":{"code":"unavailable","requestId":"r"}}`)
@@ -841,7 +919,7 @@ func TestSignOutDropsTheTokenOnlyAfterTheRegionConfirms(t *testing.T) {
 	if saved == nil || saved.DeviceToken != token || !saved.SigningOut || !saved.PersonValues.Read {
 		t.Fatalf("a failed sign-out left %+v", saved)
 	}
-	if got := w.service.Status().State; got != channel.StateSigningOut {
+	if got := w.service.Status(console).State; got != channel.StateSigningOut {
 		t.Errorf("state %s after a failed sign-out", got)
 	}
 	if _, cause := w.service.nextWake(); cause != wakeRetry || w.service.attempt != 1 {
@@ -852,7 +930,7 @@ func TestSignOutDropsTheTokenOnlyAfterTheRegionConfirms(t *testing.T) {
 	if saved, _ := store.New(w.vault).Enrollment(); saved != nil {
 		t.Errorf("a confirmed sign-out left %+v", saved)
 	}
-	if got := w.service.Status(); got.State != channel.StateNeedsSignIn || got.OrganizationID != "" {
+	if got := w.service.Status(console); got.State != channel.StateNeedsSignIn || got.OrganizationID != "" {
 		t.Errorf("status %+v after the sign-out", got)
 	}
 	w.now = w.now.Add(25 * time.Hour)
@@ -879,7 +957,7 @@ func TestSignOutOnlyFromTheSignedInPerson(t *testing.T) {
 	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || saved.SigningOut {
 		t.Errorf("stored %+v", saved)
 	}
-	if got := w.service.Status().State; got != channel.StateReporting {
+	if got := w.service.Status(console).State; got != channel.StateReporting {
 		t.Errorf("state %s", got)
 	}
 }
@@ -913,7 +991,7 @@ func TestSignOutRefusals(t *testing.T) {
 		if c.dropped {
 			want = channel.StateNeedsSignIn
 		}
-		if got := w.service.Status().State; got != want {
+		if got := w.service.Status(console).State; got != want {
 			t.Errorf("%d: state %s, want %s", c.status, got, want)
 		}
 	}
@@ -930,7 +1008,7 @@ func TestSignOutOutlivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := restarted.Status().State; got != channel.StateSigningOut {
+	if got := restarted.Status(console).State; got != channel.StateSigningOut {
 		t.Errorf("state %s after a restart", got)
 	}
 	select {
@@ -949,7 +1027,7 @@ func TestReportDuringASignOut(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.service.accepted(before)
-	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !saved.SigningOut || w.service.Status().State != channel.StateSigningOut {
+	if saved, _ := store.New(w.vault).Enrollment(); saved == nil || !saved.SigningOut || w.service.Status(console).State != channel.StateSigningOut {
 		t.Errorf("the report answer dropped the sign-out: %+v", saved)
 	}
 }
@@ -1200,7 +1278,7 @@ func TestRegionWaitIsNotOffline(t *testing.T) {
 	w.region.header = map[string]string{"Retry-After": "1800"}
 	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeEnrolled)
-	if got := w.service.Status().State; got != channel.StateReporting {
+	if got := w.service.Status(console).State; got != channel.StateReporting {
 		t.Errorf("state %s within the wait", got)
 	}
 	if err := w.service.CheckNow(console, nil); err != nil || checkAsked(w.service) {
@@ -1212,7 +1290,7 @@ func TestRegionWaitIsNotOffline(t *testing.T) {
 	}
 	w.region.answer(500, `{"error":{"code":"internal","requestId":"r"}}`)
 	w.service.cycle(context.Background(), wakeRetry)
-	if got := w.service.Status().State; got != channel.StateOffline {
+	if got := w.service.Status(console).State; got != channel.StateOffline {
 		t.Errorf("state %s after a failed call", got)
 	}
 }
