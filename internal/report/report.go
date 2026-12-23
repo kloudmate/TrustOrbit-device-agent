@@ -1,4 +1,4 @@
-// Package report holds the published list, version 1, as Go types, and the build of a report.
+// Package report holds the published list, version 2, as Go types, and the build of a report.
 package report
 
 import (
@@ -16,16 +16,16 @@ import (
 // AgentVersion is the version of this build. The release sets it at link time.
 var AgentVersion = "0.1.0"
 
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // The names that notRead can hold, in the order of the published list.
 const (
-	FieldDiskEncryption  = "diskEncryption"
-	FieldScreenLock      = "screenLock"
-	FieldAutoUpdates     = "autoUpdates"
-	FieldAntivirus       = "antivirus"
-	FieldPasswordManager = "passwordManager"
-	FieldOSEdition       = "os.edition"
+	FieldDiskEncryption    = "diskEncryption"
+	FieldScreenLock        = "screenLock"
+	FieldAutoUpdates       = "autoUpdates"
+	FieldAntivirus         = "antivirus"
+	FieldPasswordMinLength = "passwordMinLength"
+	FieldOSEdition         = "os.edition"
 )
 
 type Family string
@@ -58,26 +58,28 @@ type ScreenLock struct {
 // Report is one report of the published list. A nil field is one the agent failed to read, and
 // its name is on NotRead.
 type Report struct {
-	SchemaVersion   int         `json:"schemaVersion"`
-	ReportedAt      string      `json:"reportedAt"`
-	AgentVersion    string      `json:"agentVersion"`
-	OS              OS          `json:"os"`
-	DiskEncryption  *bool       `json:"diskEncryption"`
-	ScreenLock      *ScreenLock `json:"screenLock"`
-	AutoUpdates     *bool       `json:"autoUpdates"`
-	Antivirus       *bool       `json:"antivirus"`
-	PasswordManager *bool       `json:"passwordManager"`
-	NotRead         []string    `json:"notRead"`
+	SchemaVersion     int         `json:"schemaVersion"`
+	ReportedAt        string      `json:"reportedAt"`
+	AgentVersion      string      `json:"agentVersion"`
+	OS                OS          `json:"os"`
+	DiskEncryption    *bool       `json:"diskEncryption"`
+	ScreenLock        *ScreenLock `json:"screenLock"`
+	AutoUpdates       *bool       `json:"autoUpdates"`
+	Antivirus         *bool       `json:"antivirus"`
+	PasswordMinLength *int        `json:"passwordMinLength"`
+	NotRead           []string    `json:"notRead"`
 }
 
 // Reads are the values of one read of the device. A nil value is one the agent failed to read.
 type Reads struct {
-	OS              OS
-	DiskEncryption  *bool
-	ScreenLock      *ScreenLock
-	AutoUpdates     *bool
-	Antivirus       *bool
-	PasswordManager *bool
+	OS             OS
+	DiskEncryption *bool
+	ScreenLock     *ScreenLock
+	AutoUpdates    *bool
+	Antivirus      *bool
+	// PasswordMinLength is the minimum password length that the system enforces for local
+	// sign-in. 0 is no policy.
+	PasswordMinLength *int
 }
 
 type BuildInput struct {
@@ -86,7 +88,9 @@ type BuildInput struct {
 	Reads        Reads
 }
 
-var versionPattern = regexp.MustCompile(`^\d{1,4}\.\d{1,4}\.\d{1,4}$`)
+// The region accepts this version rule only. The build scripts and the README hold the same text,
+// so a build cannot carry a version that the region refuses.
+var versionPattern = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`)
 
 const maxLockMinutes = 1440
 
@@ -105,16 +109,16 @@ func Build(in BuildInput) (Report, error) {
 		return Report{}, err
 	}
 	r := Report{
-		SchemaVersion:   SchemaVersion,
-		ReportedAt:      in.ReadAt.UTC().Format(reportedAtLayout),
-		AgentVersion:    in.AgentVersion,
-		OS:              osValue,
-		DiskEncryption:  in.Reads.DiskEncryption,
-		ScreenLock:      checkScreenLock(in.Reads.ScreenLock),
-		AutoUpdates:     in.Reads.AutoUpdates,
-		Antivirus:       in.Reads.Antivirus,
-		PasswordManager: in.Reads.PasswordManager,
-		NotRead:         []string{},
+		SchemaVersion:     SchemaVersion,
+		ReportedAt:        in.ReadAt.UTC().Format(reportedAtLayout),
+		AgentVersion:      in.AgentVersion,
+		OS:                osValue,
+		DiskEncryption:    in.Reads.DiskEncryption,
+		ScreenLock:        checkScreenLock(in.Reads.ScreenLock),
+		AutoUpdates:       in.Reads.AutoUpdates,
+		Antivirus:         in.Reads.Antivirus,
+		PasswordMinLength: checkPasswordMinLength(in.Reads.PasswordMinLength),
+		NotRead:           []string{},
 	}
 	unread := []struct {
 		name string
@@ -124,7 +128,7 @@ func Build(in BuildInput) (Report, error) {
 		{FieldScreenLock, r.ScreenLock == nil},
 		{FieldAutoUpdates, r.AutoUpdates == nil},
 		{FieldAntivirus, r.Antivirus == nil},
-		{FieldPasswordManager, r.PasswordManager == nil},
+		{FieldPasswordMinLength, r.PasswordMinLength == nil},
 		// The edition of a Mac is always null and never on notRead.
 		{FieldOSEdition, r.OS.Family == Windows && r.OS.Edition == nil},
 	}
@@ -166,6 +170,18 @@ func checkScreenLock(lock *ScreenLock) *ScreenLock {
 	}
 	minutes := *lock.Minutes
 	return &ScreenLock{On: true, Minutes: &minutes}
+}
+
+// MaxPasswordMinLength is the longest minimum password length of the published list.
+const MaxPasswordMinLength = 256
+
+// checkPasswordMinLength gives null for a length outside the published list.
+func checkPasswordMinLength(n *int) *int {
+	if n == nil || *n < 0 || *n > MaxPasswordMinLength {
+		return nil
+	}
+	length := *n
+	return &length
 }
 
 func textWithin(s string, max int) bool {

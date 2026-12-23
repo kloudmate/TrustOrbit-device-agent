@@ -67,6 +67,11 @@ type Enrollment struct {
 	// SigningOut says that the person asked to sign out and the region has not confirmed it yet. The
 	// token stays until it does, also over a restart.
 	SigningOut bool `json:"signingOut,omitempty"`
+	// HoldUntil is the end of the last wait that the region asked for, so a restart keeps it.
+	HoldUntil time.Time `json:"holdUntil"`
+	// RecentReports are the times of the reports sent within the last hour, so a restart keeps the
+	// budget of Check now.
+	RecentReports []time.Time `json:"recentReports,omitempty"`
 }
 
 // Identity is what the service keeps for the life of the install.

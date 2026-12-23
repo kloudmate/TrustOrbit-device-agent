@@ -23,9 +23,11 @@ foreach ($name in 'VERSION', 'API_ORIGIN', 'APP_ORIGIN') {
 	if (-not [Environment]::GetEnvironmentVariable($name)) { throw "set $name" }
 }
 $version = $env:VERSION
-# Windows Installer takes three numbers: major and minor up to 255, build up to 65535.
-if ($version -notmatch '^(\d{1,3})\.(\d{1,3})\.(\d{1,5})$' -or [int]$Matches[1] -gt 255 -or [int]$Matches[2] -gt 255 -or [int]$Matches[3] -gt 65535) {
-	throw 'VERSION must be three numbers, such as 0.1.0'
+# The region takes three numbers of 1 to 4 digits. Windows Installer also caps major and minor at 255.
+# In .NET, $ also matches before a final line break, so a line break is refused on its own.
+if ($version -notmatch '^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$' -or $version.Contains("`n") -or
+	[int]$version.Split('.')[0] -gt 255 -or [int]$version.Split('.')[1] -gt 255) {
+	throw 'VERSION must be three numbers of 1 to 4 digits, with major and minor up to 255, such as 0.1.0'
 }
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path

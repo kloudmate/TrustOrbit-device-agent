@@ -60,9 +60,17 @@ func Read(ctx context.Context, in Input) (Output, error) {
 	if err != nil {
 		return Output{}, err
 	}
-	reads := readValues(ctx, liveMac{}, in)
-	reads.OS = osValue
-	return Output{Reads: reads}, nil
+	out := readOutput(ctx, liveMac{}, in)
+	out.Reads.OS = osValue
+	return out, nil
+}
+
+// readOutput reads each value of the published list but the system.
+func readOutput(ctx context.Context, sys macSystem, in Input) Output {
+	reads := readValues(ctx, sys, in)
+	policy := passwordPolicy(ctx, sys)
+	reads.PasswordMinLength = policy.length
+	return Output{Reads: reads, Unread: policy.unread()}
 }
 
 // liveMac reads the Mac itself.

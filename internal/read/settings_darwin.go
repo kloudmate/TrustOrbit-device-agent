@@ -88,10 +88,6 @@ func readValues(ctx context.Context, sys macSystem, in Input) report.Reads {
 			endpointSecurityActive(ctx, sys),
 			listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications", "/Library/Application Support"}, products: Antivirus}),
 		),
-		PasswordManager: eitherFound(
-			bundleFound(ctx, sys, passwordsApp, PasswordsAppID),
-			listedAppInstalled(ctx, sys, appSearch{roots: []string{"/Applications"}, products: installedPasswordManagers()}),
-		),
 	}
 }
 
@@ -341,23 +337,6 @@ func autoUpdates(ctx context.Context, sys macSystem) *bool {
 		return boolOf(true)
 	}
 	return nil
-}
-
-// passwordsApp is where macOS 15 and later keep the Passwords app, with the other apps of macOS
-// on the sealed system volume: https://support.apple.com/guide/security/secd698747c9/web
-const passwordsApp = "/System/Applications/Passwords.app"
-
-// installedPasswordManagers are the password managers that a person installs. The Passwords app
-// counts only from the sealed system volume, so an app in /Applications that claims its ID does
-// not.
-func installedPasswordManagers() []Product {
-	var products []Product
-	for _, p := range PasswordManagers {
-		if !slices.Contains(p.BundleIDs, PasswordsAppID) {
-			products = append(products, p)
-		}
-	}
-	return products
 }
 
 // xprotectBundles hold the rules of XProtect. macOS 15 and later keep the copy that XProtect

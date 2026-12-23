@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -132,7 +134,13 @@ type fakeHandler struct {
 	locks  []keptLock
 	// signOuts are the accounts of the peers that asked to sign out.
 	signOuts []string
-	block    chan struct{}
+	// checks are the accounts of the peers that asked for a Check now.
+	checks []string
+	// checkLocks are the session locks that came with each Check now.
+	checkLocks []*read.SessionLock
+	// refuseCheck makes the handler refuse each Check now.
+	refuseCheck bool
+	block       chan struct{}
 }
 
 type keptLock struct {
@@ -174,6 +182,17 @@ func (h *fakeHandler) SignOut(peer Peer) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.signOuts = append(h.signOuts, peer.Account)
+	return nil
+}
+
+func (h *fakeHandler) CheckNow(peer Peer, lock *read.SessionLock) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.checks = append(h.checks, peer.Account)
+	h.checkLocks = append(h.checkLocks, lock)
+	if h.refuseCheck {
+		return errors.New("refused")
+	}
 	return nil
 }
 
@@ -258,6 +277,91 @@ func TestRejectedPeerReachesNoHandler(t *testing.T) {
 	}
 	if len(handler.stored) != 0 || len(handler.signed) != 0 {
 		t.Error("a rejected peer reached the handler")
+	}
+}
+
+type lockedLog struct {
+	mu   sync.Mutex
+	text strings.Builder
+}
+
+func (l *lockedLog) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.Write(b)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.text.String()
+}
+
+func (l *lockedLog) count(s string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Count(l.text.String(), s)
+}
+
+// A tray of an account that is not at the console asks each minute. Its refusal logs once, at
+// information level, and again only for another process or another cause. A refusal of the path
+// logs a warning, once.
+func TestRejectedPeerThatRetriesLogsOnce(t *testing.T) {
+	log := &lockedLog{}
+	ln := newFakeListener()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Serve(ctx, ServeInput{
+			Listener: ln,
+			Rules:    Rules{UserPartPath: "/user/part"},
+			Handler:  &fakeHandler{},
+			Logger:   slog.New(slog.NewTextHandler(log, nil)),
+		})
+	}()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("serve: %v", err)
+		}
+	}()
+	other := admitted
+	other.Account, other.Process = "502", 7
+	rejectedLines := func() int { return log.count(`level=INFO msg="channel peer rejected"`) }
+	for range 3 {
+		if answer, _ := exchange(t, ln.dial(other), `{"kind":"status"}`); answer.Error != ErrorPeerRejected {
+			t.Fatalf("answer to a rejected peer: %+v", answer)
+		}
+	}
+	if got := rejectedLines(); got != 1 {
+		t.Fatalf("three refusals of one tray logged %d lines:\n%s", got, log)
+	}
+	restarted := other
+	restarted.Process = 8
+	exchange(t, ln.dial(restarted), `{"kind":"status"}`)
+	if got := rejectedLines(); got != 2 {
+		t.Errorf("a new tray process logged %d lines in all, want 2", got)
+	}
+	moved := other
+	moved.Path = "/elsewhere"
+	exchange(t, ln.dial(moved), `{"kind":"status"}`)
+	exchange(t, ln.dial(moved), `{"kind":"status"}`)
+	warnings := func() int { return log.count(`level=WARN msg="channel peer rejected"`) }
+	if got := warnings(); got != 1 {
+		t.Errorf("a refusal of the path logged %d warnings, want 1", got)
+	}
+	admittedLater := other
+	admittedLater.ConsoleAccount = other.Account
+	exchange(t, ln.dial(admittedLater), `{"kind":"status"}`)
+	exchange(t, ln.dial(moved), `{"kind":"status"}`)
+	if got := warnings(); got != 2 {
+		t.Errorf("a refusal after an admit logged %d warnings in all, want 2", got)
+	}
+	if got := rejectedLines(); got != 2 {
+		t.Errorf("the console refusals logged %d information lines, want 2", got)
+	}
+	if got := log.count("level="); got != 4 {
+		t.Errorf("the refusals logged %d lines, want 4:\n%s", got, log)
 	}
 }
 
@@ -377,5 +481,68 @@ func TestSignOutCarriesThePeerAccount(t *testing.T) {
 	}
 	if len(handler.signOuts) != 1 || handler.signOuts[0] != admitted.Account {
 		t.Errorf("sign-outs %v", handler.signOuts)
+	}
+}
+
+// Only a refusal of the peer counts as rejected. A failed dial or exchange, or another refusal,
+// means the service did not answer.
+func TestRejected(t *testing.T) {
+	cases := []struct {
+		err  error
+		want bool
+	}{
+		{&Refusal{Code: ErrorPeerRejected}, true},
+		{fmt.Errorf("status: %w", &Refusal{Code: ErrorPeerRejected}), true},
+		{&Refusal{Code: ErrorBadRequest}, false},
+		{&Refusal{Code: ErrorFailed}, false},
+		{errors.New("dial: no such file or directory"), false},
+		{os.ErrDeadlineExceeded, false},
+		{nil, false},
+	}
+	for _, c := range cases {
+		if got := Rejected(c.err); got != c.want {
+			t.Errorf("Rejected(%v) = %v, want %v", c.err, got, c.want)
+		}
+	}
+}
+
+// A Check now reaches the handler with the account of the admitted peer, so the service can refuse
+// anyone but the person who signed the device in. A peer of another account, or of another session,
+// reaches no handler, and a Check now with a body is refused.
+func TestCheckNowCarriesThePeerAccount(t *testing.T) {
+	handler := &fakeHandler{}
+	ln := startServer(t, handler)
+	if answer, raw := exchange(t, ln.dial(admitted), `{"kind":"checkNow"}`); !answer.Checking || answer.Error != "" {
+		t.Fatalf("answer %s", raw)
+	}
+	other := admitted
+	other.Account = "502"
+	remote := admitted
+	remote.Session = 3
+	for _, peer := range []Peer{other, remote} {
+		if answer, _ := exchange(t, ln.dial(peer), `{"kind":"checkNow"}`); answer.Error != ErrorPeerRejected || answer.Checking {
+			t.Errorf("peer %+v got %+v", peer, answer)
+		}
+	}
+	for _, line := range []string{
+		`{"kind":"checkNow","token":{"deviceToken":"x"}}`,
+		`{"kind":"checkNow","force":true}`,
+	} {
+		if answer, _ := exchange(t, ln.dial(admitted), line); answer.Error != ErrorBadRequest || answer.Checking {
+			t.Errorf("%s got %+v", line, answer)
+		}
+	}
+	if answer, raw := exchange(t, ln.dial(admitted), `{"kind":"checkNow","sessionLock":{"askForPassword":true}}`); !answer.Checking {
+		t.Fatalf("a Check now with a session lock got %s", raw)
+	}
+	if len(handler.checks) != 2 || handler.checks[0] != admitted.Account || handler.checkLocks[0] != nil ||
+		handler.checkLocks[1] == nil || handler.checkLocks[1].AskForPassword == nil || !*handler.checkLocks[1].AskForPassword {
+		t.Errorf("checks %v, locks %v", handler.checks, handler.checkLocks)
+	}
+	handler.mu.Lock()
+	handler.refuseCheck = true
+	handler.mu.Unlock()
+	if answer, _ := exchange(t, ln.dial(admitted), `{"kind":"checkNow"}`); answer.Error != ErrorBadRequest || answer.Checking {
+		t.Errorf("a refused Check now got %+v", answer)
 	}
 }

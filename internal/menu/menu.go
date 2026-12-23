@@ -1,5 +1,6 @@
 // Package menu holds the items of the menu icon of the user part, from the status of the service,
-// and the notices of checks that start failing.
+// the icon that shows whether something needs the person, and the notices of checks that start
+// failing.
 // The sign-out of the menu ends the token only through the region, which records it and shows it
 // to the Owners and Admins. The quit closes the menu only: the service keeps reading and reporting,
 // so no item of the menu stops the reports unseen.
@@ -7,9 +8,6 @@ package menu
 
 import (
 	"fmt"
-	"net/url"
-	"strings"
-	"time"
 
 	"github.com/kloudmate/trustorbit-device-agent/internal/channel"
 )
@@ -18,25 +16,23 @@ import (
 type ItemID string
 
 const (
-	State         ItemID = "state"
-	Checks        ItemID = "checks"
-	LastReport    ItemID = "lastReport"
-	SignIn        ItemID = "signIn"
-	SignOut       ItemID = "signOut"
-	Update        ItemID = "update"
-	PublishedList ItemID = "publishedList"
-	YourDevices   ItemID = "yourDevices"
-	Quit          ItemID = "quit"
+	// Problem is the one line that names what needs the person, shown only then. It is a status, not
+	// clickable: the items below it fix it.
+	Problem   ItemID = "problem"
+	CheckNow  ItemID = "checkNow"
+	MyDevices ItemID = "myDevices"
+	Update    ItemID = "update"
+	Separator ItemID = "separator"
+	SignIn    ItemID = "signIn"
+	SignOut   ItemID = "signOut"
+	Quit      ItemID = "quit"
 )
 
 // Order is the order of the items in the menu. SignIn and SignOut are never shown together.
-var Order = []ItemID{State, Checks, LastReport, SignIn, SignOut, Update, PublishedList, YourDevices, Quit}
+var Order = []ItemID{Problem, CheckNow, MyDevices, Update, Separator, SignIn, SignOut, Quit}
 
-// PublishedListURL is the published list of the agent, in its public repository.
-const PublishedListURL = "https://github.com/kloudmate/trustorbit-device-agent/blob/develop/docs/published-list.md"
-
-// MaxCheckName bounds the name of a check in the menu and in a notification. The region names each
-// check in at most 32 characters.
+// MaxCheckName bounds the name of a check in a notification. The region names each check in at
+// most 32 characters.
 const MaxCheckName = 32
 
 type Item struct {
@@ -44,7 +40,9 @@ type Item struct {
 	Title string
 	// Shown is false for an item that this status leaves out.
 	Shown bool
-	// Clickable is false for a line that only shows a state.
+	// Clickable is false for a status line. Check now stays clickable while signed in, except while
+	// it shows Checking…: the service keeps its own bounds, and a click it does not take still
+	// refreshes the menu.
 	Clickable bool
 	// URL is the address that a click opens, or empty.
 	URL string
@@ -53,77 +51,87 @@ type Item struct {
 type Input struct {
 	// Status is the last status of the service, or nil when the service did not answer.
 	Status *channel.Status
+	// Stopped says that the service did not answer: it is not running, or the channel failed. A
+	// refusal of a user part outside the console is an answer, and leaves it false.
+	Stopped bool
 	// Blocked says that the local page got no request after it was opened.
 	Blocked bool
+	// Checking says that the person clicked Check now within the last few seconds.
+	Checking bool
 	// AppOrigin is the web app of the region.
 	AppOrigin string
-	// Zone gives the local time of the last report.
-	Zone *time.Location
-}
-
-var stateTitles = map[string]string{
-	channel.StateNeedsSignIn: "Sign in to report",
-	channel.StateReporting:   "Reporting",
-	channel.StatePaused:      "Paused by your organization",
-	channel.StateOffline:     "Cannot reach TrustOrbit",
-	channel.StateClock:       "Set the clock of this device",
-	channel.StateSigningOut:  "Signing out…",
 }
 
 // Items gives each item of the menu, in Order.
 func Items(in Input) []Item {
-	state := "Not reporting"
-	signIn, signOut, update := false, false, false
-	lastReport := "Last report: none"
-	checks := ""
-	devices := in.AppOrigin
+	signIn, signedIn, update := false, false, false
+	// The web app opens the devices in the organization of the person signed in to the browser. An
+	// organization from the enrollment can be one that the region no longer knows.
+	devices := in.AppOrigin + "/devices/own"
 	if s := in.Status; s != nil {
-		if title, ok := stateTitles[s.State]; ok {
-			state = title
-		}
 		signIn = s.State == channel.StateNeedsSignIn
-		signOut = !signIn && s.State != channel.StateSigningOut
+		signedIn = isSignedIn(s)
 		update = s.UpdateAvailable
-		if at, err := time.Parse(time.RFC3339, s.LastReportAt); err == nil {
-			lastReport = "Last report: " + at.In(in.Zone).Format("Jan 2, 15:04")
-		}
-		if s.OrganizationID != "" {
-			devices = in.AppOrigin + "/o/" + url.PathEscape(s.OrganizationID) + "/devices/own"
-		}
-		if signOut && s.FailingChecks != nil {
-			checks = checksLine(s)
-		}
 	}
-	if in.Blocked && signIn {
-		state = "Sign-in is blocked on this device"
+	problem := problemOf(in, signedIn)
+	checkNow := "Check now"
+	if in.Checking {
+		checkNow = "Checking…"
 	}
 	return []Item{
-		{ID: State, Title: state, Shown: true},
-		{ID: Checks, Title: checks, Shown: checks != ""},
-		{ID: LastReport, Title: lastReport, Shown: true},
-		{ID: SignIn, Title: "Sign in", Shown: signIn, Clickable: true},
-		{ID: SignOut, Title: "Sign out", Shown: signOut, Clickable: true},
+		{ID: Problem, Title: problem, Shown: problem != ""},
+		{ID: CheckNow, Title: checkNow, Shown: signedIn, Clickable: !in.Checking},
+		{ID: MyDevices, Title: "My devices", Shown: true, Clickable: true, URL: devices},
 		{ID: Update, Title: "Update available", Shown: update, Clickable: true, URL: devices},
-		{ID: PublishedList, Title: "What the agent reads", Shown: true, Clickable: true, URL: PublishedListURL},
-		{ID: YourDevices, Title: "Open Your devices", Shown: true, Clickable: true, URL: devices},
+		{ID: Separator, Shown: true},
+		{ID: SignIn, Title: "Sign in", Shown: signIn, Clickable: true},
+		{ID: SignOut, Title: "Sign out", Shown: signedIn, Clickable: true},
 		{ID: Quit, Title: "Quit", Shown: true, Clickable: true},
 	}
 }
 
-func checksLine(s *channel.Status) string {
-	n := len(s.FailingChecks)
-	if n == 0 {
-		return "All checks pass"
+// problemOf names the first of these that holds: the service does not answer, the sign-in is
+// blocked, the clock is off, the region cannot be reached, the organization paused the device, or
+// checks fail. It gives "" when nothing needs the person, also when the service refused this user
+// part, as in a session that is not at the console, and during a wait that the region asked for,
+// which the person cannot change. A needed sign-in has no line, as the Sign in item says it.
+func problemOf(in Input, signedIn bool) string {
+	s := in.Status
+	switch {
+	case s == nil && in.Stopped:
+		return "Agent stopped"
+	case s == nil:
+		return ""
+	case s.State == channel.StateNeedsSignIn && in.Blocked:
+		return "Sign-in blocked"
+	case s.State == channel.StateNeedsSignIn:
+		return ""
+	case s.State == channel.StateClock:
+		return "Fix clock"
+	case s.State == channel.StateOffline:
+		return "Offline"
+	case s.State == channel.StatePaused:
+		return "Paused"
+	case signedIn && len(s.FailingChecks) == 1:
+		return "1 check failing"
+	case signedIn && len(s.FailingChecks) > 1:
+		return fmt.Sprintf("%d checks failing", len(s.FailingChecks))
 	}
-	names := make([]string, n)
-	for i, c := range s.FailingChecks {
-		names[i] = CheckName(c.Name)
+	return ""
+}
+
+// IconOf gives the icon of the menu: the warning icon whenever the problem line shows, and while
+// the device needs a sign-in, as it does not report then.
+func IconOf(in Input) Icon {
+	if problemOf(in, in.Status != nil && isSignedIn(in.Status)) != "" || (in.Status != nil && in.Status.State == channel.StateNeedsSignIn) {
+		return IconWarning
 	}
-	noun := "checks"
-	if n == 1 {
-		noun = "check"
-	}
-	return fmt.Sprintf("%d %s failing: %s", n, noun, strings.Join(names, ", "))
+	return IconPlain
+}
+
+// isSignedIn tells whether a person signed the device in and has not asked to sign it out.
+func isSignedIn(s *channel.Status) bool {
+	return s.State != channel.StateNeedsSignIn && s.State != channel.StateSigningOut
 }
 
 // CheckName cuts the name of a check to MaxCheckName characters.

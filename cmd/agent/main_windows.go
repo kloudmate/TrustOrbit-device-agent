@@ -149,23 +149,37 @@ func readSessionLock(context.Context) *read.SessionLock {
 // themeCheck is how often the user part looks for a change of the taskbar theme.
 const themeCheck = time.Minute
 
-var watchTheme sync.Once
+// tray holds the icon that the menu shows and the theme it was painted for, so a change of the
+// theme repaints the current icon, never an earlier one.
+var tray struct {
+	sync.Mutex
+	icon     []byte
+	dark     bool
+	watching bool
+}
 
 // setIcon sets the icon in the color that shows on the taskbar: the icon as drawn on a light
 // taskbar, white on a dark one. It follows a later change of the theme.
 func setIcon(icon []byte) {
-	dark := darkTaskbar()
-	systray.SetIcon(trayICO(icon, dark))
-	watchTheme.Do(func() {
-		go func() {
-			for range time.Tick(themeCheck) {
-				if now := darkTaskbar(); now != dark {
-					dark = now
-					systray.SetIcon(trayICO(icon, dark))
-				}
-			}
-		}()
-	})
+	tray.Lock()
+	defer tray.Unlock()
+	tray.icon, tray.dark = icon, darkTaskbar()
+	systray.SetIcon(trayICO(icon, tray.dark))
+	if !tray.watching {
+		tray.watching = true
+		go followTheme()
+	}
+}
+
+func followTheme() {
+	for range time.Tick(themeCheck) {
+		tray.Lock()
+		if dark := darkTaskbar(); dark != tray.dark {
+			tray.dark = dark
+			systray.SetIcon(trayICO(tray.icon, dark))
+		}
+		tray.Unlock()
+	}
 }
 
 // darkTaskbar tells whether the taskbar of the person is dark. Without the value, it counts as

@@ -10,7 +10,7 @@ The agent is under development. No release exists yet.
 - Screen lock: whether a password is asked when the screen wakes, and the idle time before the lock.
 - Automatic system updates.
 - Antivirus. On macOS, XProtect counts when it is present and on, and so does any security product with an active Endpoint Security extension. Else the agent reads only whether an antivirus app is installed.
-- A password manager. The agent reads only whether one is installed as an app, never a browser or Safari extension. On macOS 15 and later, the Passwords app of macOS counts.
+- Password policy (minimum length): the minimum password length that the system enforces for local sign-in, from the local policy and from a policy of a device management (MDM) profile. Only the number is sent. No policy is 0.
 - The name, version, build and architecture of the system, and the agent's own version.
 
 `docs/published-list.md` will list each field, its type and how the agent reads it on each system. TrustOrbit refuses a report with a field that is not on that list.
@@ -32,9 +32,22 @@ The agent has two parts:
 
 A person signs in inside the agent, with single sign-on or an email code. The user part hands the device token to the service over a local channel: a Unix socket on macOS, a named pipe on Windows. Each end checks the other before it trusts it. The service keeps the token in the System keychain on macOS and with DPAPI on Windows.
 
-Only the person at the console can sign in a device. On Windows, a Remote Desktop session cannot sign one in. Its token ends when the device moves to another person, when an Owner or Admin revokes it, when the person leaves the organization, or when the person signs out.
+Only the person at the console can sign in a device. On Windows, a Remote Desktop session cannot sign one in. Its token ends when the device moves to another person, when an Owner or Admin revokes it, when the person leaves the organization, or when the person signs out. It also ends when TrustOrbit no longer knows the device or its organization: the menu then shows Sign in.
 
-The menu shows whether the device reports, and whether its checks pass, from the last answer of TrustOrbit. When a check starts failing, the agent shows one notification that names only the check. "Sign out" asks to confirm, and the service deletes the device token only after TrustOrbit has recorded the sign-out, which the Owners and Admins then see. "Quit" closes the menu until the next login: the service keeps reading and reporting.
+## The menu
+
+The menu is short, top to bottom:
+
+- **The problem line** shows only when something needs the person. It is a status, not an item to click: the items below it fix it. It names the first that applies, in this order: "Agent stopped" when the service does not answer, "Sign-in blocked", "Fix clock", "Offline", "Paused", and "1 check failing" or "2 checks failing". The failing checks come from the last answer of TrustOrbit, and "Your devices" shows each one with its reason. A device that needs a sign-in has no line, as the Sign in item says it. A menu in a session that is not at the console, such as a Remote Desktop session, is refused by the service and shows no line. A wait that TrustOrbit asked for shows no line either: the person cannot change it.
+- **Check now** shows while the device is signed in. The service reads the device and sends a report at once, even when no value changed, so a fix shows without waiting for the hourly read. On macOS the menu reads the screen lock of the session at the click and sends it along. Only the person who signed the device in can ask for it. Check now is always clickable. The service sends at most one report a minute, none during a wait that TrustOrbit asked for, and none after 10 reports in the last hour, as TrustOrbit takes at most 12 reports of a device in an hour. After a click it reads "Checking…" for a few seconds. A click that sends no report still reads the status again.
+- **My devices** opens "Your devices" in TrustOrbit, in every state. The link names no organization: TrustOrbit opens the devices in the organization of the person signed in to the browser.
+- **Update available** shows only when a newer version exists, and opens its download on "Your devices".
+- **Sign in** or **Sign out**. "Sign out" asks to confirm, and the service deletes the device token only after TrustOrbit has recorded the sign-out, which the Owners and Admins then see.
+- **Quit** closes the menu until the next login. The service keeps reading and reporting.
+
+The icon is a ring. It shows a "!" inside the ring whenever the problem line shows, and while the device needs a sign-in. On macOS both icons take the color of the menu bar. On Windows they are black on a light taskbar and white on a dark one.
+
+When a check starts failing, the agent shows one notification that names only the check. After a Check now, a sign-in or a sign-out, the menu reads the status again within seconds.
 
 ## Supported systems
 
@@ -65,6 +78,10 @@ go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
 ```
 
 The macOS installer is built on a Mac with `packaging/macos/build-pkg.sh`, which takes `VERSION`, `API_ORIGIN` and `APP_ORIGIN` from the environment. `packaging/macos/uninstall.sh`, run with `sudo`, removes the agent.
+
+The Windows installers are built on Windows with `packaging/windows/build-msi.ps1`, which takes the same three inputs.
+
+A version is three numbers of 1 to 4 digits each, such as `0.1.0`: it matches `^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}$`, the only rule the region accepts. On Windows the major and minor numbers are also at most 255, a limit of Windows Installer. A release tag is `v` and that version, such as `v0.1.0`. Both build scripts refuse any other version before they build anything.
 
 Test builds are not signed with a release identity: on macOS they are signed ad hoc with the hardened runtime. Release installers are signed: with an Apple Developer ID and notarized on macOS, and with a code signing certificate on Windows.
 

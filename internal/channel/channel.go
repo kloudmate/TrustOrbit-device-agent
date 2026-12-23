@@ -37,6 +37,10 @@ const (
 	KindSessionLock = "sessionLock"
 	// KindSignOut asks the service to sign the device out. Only the person who signed it in can.
 	KindSignOut = "signOut"
+	// KindCheckNow asks the service to read the device and report at once. Only the person who
+	// signed it in can, and the service ignores one past its bounds. On macOS it carries the screen
+	// lock of the session, read at the click.
+	KindCheckNow = "checkNow"
 )
 
 // The refusals of the service. None of them says why a peer was rejected.
@@ -66,11 +70,18 @@ func (r *Refusal) Error() string {
 	return "the service refused: " + r.Code
 }
 
+// Rejected tells whether the service answered and refused the peer, as it refuses each user part
+// that is not of the person at the console. Any other failure means the service did not answer.
+func Rejected(err error) bool {
+	var refusal *Refusal
+	return errors.As(err, &refusal) && refusal.Code == ErrorPeerRejected
+}
+
 type Request struct {
 	Kind  string        `json:"kind"`
 	Sign  *SignRequest  `json:"sign,omitempty"`
 	Token *TokenRequest `json:"token,omitempty"`
-	// SessionLock goes with KindSessionLock.
+	// SessionLock goes with KindSessionLock, and may go with KindCheckNow.
 	SessionLock *read.SessionLock `json:"sessionLock,omitempty"`
 }
 
@@ -90,6 +101,9 @@ type TokenRequest struct {
 	DeviceName       string `json:"deviceName"`
 	IntervalHours    int    `json:"intervalHours"`
 	LatestVersion    string `json:"latestVersion"`
+	// SessionLock is the screen lock that the user part read in its session at the hand-off, on
+	// macOS, so the first report already holds it.
+	SessionLock *read.SessionLock `json:"sessionLock,omitempty"`
 }
 
 type Status struct {
@@ -100,7 +114,6 @@ type Status struct {
 	DeviceName          string `json:"deviceName"`
 	OrganizationID      string `json:"organizationId"`
 	OrganizationName    string `json:"organizationName"`
-	LastReportAt        string `json:"lastReportAt"`
 	UpdateAvailable     bool   `json:"updateAvailable"`
 	LatestVersion       string `json:"latestVersion"`
 	// FailingChecks are those of the last report answer: null when it named none, empty when all
@@ -117,6 +130,8 @@ type Answer struct {
 	Kept      bool    `json:"kept,omitempty"`
 	// SigningOut says that the service took the request to sign out. The region confirms it later.
 	SigningOut bool `json:"signingOut,omitempty"`
+	// Checking says that the service answered the Check now. It reports only when it was ready.
+	Checking bool `json:"checking,omitempty"`
 }
 
 // Peer is what the system says about the process at the other end of a connection. The process
@@ -134,12 +149,23 @@ type Peer struct {
 	// the console uid already rules out other sessions.
 	Session        uint32
 	ConsoleSession uint32
+	// Process is the process ID of the peer on Windows. macOS leaves it 0.
+	Process uint32
 }
 
 type Rules struct {
 	// UserPartPath is the resolved path of the installed user part.
 	UserPartPath string
 }
+
+// The refusals of the console rule. They are expected while a second account is signed in, so they
+// log at information level. Each other refusal is a binary at the channel that is not the installed
+// user part, and logs a warning.
+var (
+	errNobodyAtConsole   = errors.New("nobody is signed in at the console")
+	errNotConsoleUser    = errors.New("the peer account is not the console account")
+	errNotConsoleSession = errors.New("the peer session is not the console session")
+)
 
 // Admit lets a peer talk to the service. Each check holds together: the signature proves the code,
 // the path pins the install, and the console checks keep background, remote and run-as sessions
@@ -155,11 +181,11 @@ func Admit(p Peer, r Rules) error {
 	case p.Path != r.UserPartPath:
 		return errors.New("the peer is not the installed user part")
 	case p.ConsoleAccount == "":
-		return errors.New("nobody is signed in at the console")
+		return errNobodyAtConsole
 	case p.Account != p.ConsoleAccount:
-		return errors.New("the peer account is not the console account")
+		return errNotConsoleUser
 	case p.Session != p.ConsoleSession:
-		return errors.New("the peer session is not the console session")
+		return errNotConsoleSession
 	}
 	return nil
 }
@@ -188,6 +214,10 @@ type Handler interface {
 	// SignOut starts the sign-out of the device. It refuses a peer that is not the person who signed
 	// the device in.
 	SignOut(peer Peer) error
+	// CheckNow wakes the service to read the device and report, even with no changed value, with the
+	// screen lock of the session when the peer sent one. It refuses a peer that is not the person who
+	// signed the device in.
+	CheckNow(peer Peer, lock *read.SessionLock) error
 }
 
 type ServeInput struct {
@@ -203,6 +233,7 @@ func Serve(ctx context.Context, in ServeInput) error {
 	stop := context.AfterFunc(ctx, func() { in.Listener.Close() })
 	defer stop()
 	open := make(chan struct{}, MaxConnections)
+	rejected := &rejections{}
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
@@ -224,19 +255,19 @@ func Serve(ctx context.Context, in ServeInput) error {
 		go func() {
 			defer wg.Done()
 			defer func() { <-open }()
-			serveConn(conn, in)
+			serveConn(conn, in, rejected)
 		}()
 	}
 }
 
-func serveConn(conn Conn, in ServeInput) {
+func serveConn(conn Conn, in ServeInput, rejected *rejections) {
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(ExchangeTimeout)); err != nil {
 		in.Logger.Warn("channel connection closed", "cause", "deadline")
 		return
 	}
 	reader := bufio.NewReaderSize(conn, 4096)
-	answer := answerOf(conn, reader, in)
+	answer := answerOf(conn, reader, in, rejected)
 	line, err := json.Marshal(answer)
 	if err != nil {
 		in.Logger.Error("channel answer not written", "cause", "encode")
@@ -255,7 +286,7 @@ func serveConn(conn Conn, in ServeInput) {
 
 // answerOf reads the request before the peer check, so neither end waits on a full pipe. The peer
 // check still comes before any use of the request.
-func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
+func answerOf(conn Conn, reader *bufio.Reader, in ServeInput, rejected *rejections) Answer {
 	req, readErr := readRequest(reader)
 	peer, err := conn.Peer()
 	if err != nil {
@@ -263,9 +294,16 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 		return Answer{Error: ErrorPeerRejected}
 	}
 	if err := Admit(peer, in.Rules); err != nil {
-		in.Logger.Warn("channel peer rejected", "cause", err.Error())
+		if rejected.first(peer, err.Error()) {
+			level := slog.LevelWarn
+			if errors.Is(err, errNobodyAtConsole) || errors.Is(err, errNotConsoleUser) || errors.Is(err, errNotConsoleSession) {
+				level = slog.LevelInfo
+			}
+			in.Logger.Log(context.Background(), level, "channel peer rejected", "cause", err.Error())
+		}
 		return Answer{Error: ErrorPeerRejected}
 	}
+	rejected.admitted(peer)
 	if readErr != nil || !req.wellFormed() {
 		return Answer{Error: ErrorBadRequest}
 	}
@@ -294,8 +332,56 @@ func answerOf(conn Conn, reader *bufio.Reader, in ServeInput) Answer {
 			return Answer{Error: ErrorBadRequest}
 		}
 		return Answer{SigningOut: true}
+	case KindCheckNow:
+		if err := in.Handler.CheckNow(peer, req.SessionLock); err != nil {
+			return Answer{Error: ErrorBadRequest}
+		}
+		return Answer{Checking: true}
 	}
 	return Answer{Error: ErrorBadRequest}
+}
+
+// maxRejectedPeers bounds the peers whose last refusal the service remembers.
+const maxRejectedPeers = 64
+
+// rejections keeps the last refusal of each peer, so a peer that retries the same refused request
+// each minute logs once, and again only when its cause changes. The refusal itself never changes.
+// A peer is one process on Windows. On macOS, which gives no process ID, it is one account.
+type rejections struct {
+	mu    sync.Mutex
+	cause map[rejectedPeer]string
+}
+
+type rejectedPeer struct {
+	account string
+	session uint32
+	process uint32
+}
+
+func keyOf(p Peer) rejectedPeer {
+	return rejectedPeer{account: p.Account, session: p.Session, process: p.Process}
+}
+
+// first tells whether this refusal is new for the peer.
+func (r *rejections) first(p Peer, cause string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := keyOf(p)
+	if last, ok := r.cause[key]; ok && last == cause {
+		return false
+	}
+	if r.cause == nil || len(r.cause) >= maxRejectedPeers {
+		r.cause = map[rejectedPeer]string{}
+	}
+	r.cause[key] = cause
+	return true
+}
+
+// admitted forgets the refusal of a peer, so a later refusal logs again.
+func (r *rejections) admitted(p Peer) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.cause, keyOf(p))
 }
 
 // ReadLine reads one line of at most MaxLine bytes, without its newline.
@@ -316,10 +402,14 @@ func ReadLine(reader *bufio.Reader) ([]byte, error) {
 	}
 }
 
-// wellFormed tells whether the request carries the one body of its kind and no other.
+// wellFormed tells whether the request carries the one body of its kind and no other. A Check now
+// may carry a session lock.
 func (r Request) wellFormed() bool {
 	bodies := map[string]bool{KindSign: r.Sign != nil, KindToken: r.Token != nil, KindSessionLock: r.SessionLock != nil}
 	for kind, set := range bodies {
+		if kind == KindSessionLock && r.Kind == KindCheckNow {
+			continue
+		}
 		if set != (kind == r.Kind) {
 			return false
 		}
