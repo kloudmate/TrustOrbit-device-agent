@@ -148,7 +148,7 @@ func TestAFailedUpgradeRollsBackToTheOldVersion(t *testing.T) {
 }
 
 // The store folder rule runs as LocalSystem before the service starts, and its failure fails the
-// install. The uninstall removes the token store.
+// install. The uninstall removes the token store, and the uninstall inside an upgrade keeps it.
 func TestTheInstallerPreparesAndRemovesTheStore(t *testing.T) {
 	root := source(t)
 	prepare := root.one(t, "CustomAction", "Id", "PrepareStore")
@@ -165,9 +165,15 @@ func TestTheInstallerPreparesAndRemovesTheStore(t *testing.T) {
 	if store.attr("Name") != "agent" {
 		t.Errorf("store folder %q, want agent", store.attr("Name"))
 	}
-	files := root.one(t, "RemoveFile", "Directory", "StoreFolder")
-	if files.attr("Name") != "*" || files.attr("On") != "uninstall" {
+	files := root.one(t, "RemoveFile", "Id", "StoreFiles")
+	if files.attr("Property") != "STORE_FOLDER_TO_EMPTY" || files.attr("Name") != "*" || files.attr("On") != "uninstall" {
 		t.Errorf("store files removed %v", files.Attrs)
+	}
+	empty := root.one(t, "SetProperty", "Id", "STORE_FOLDER_TO_EMPTY")
+	for attr, want := range map[string]string{"Value": "[StoreFolder]", "After": "CostFinalize", "Sequence": "execute", "Condition": "NOT UPGRADINGPRODUCTCODE"} {
+		if got := empty.attr(attr); got != want {
+			t.Errorf("STORE_FOLDER_TO_EMPTY %s = %q, want %q", attr, got, want)
+		}
 	}
 	if root.one(t, "RemoveFolder", "Directory", "StoreFolder").attr("On") != "uninstall" {
 		t.Error("the store folder stays after an uninstall")

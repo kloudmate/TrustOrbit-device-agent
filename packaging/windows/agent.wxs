@@ -59,7 +59,7 @@
           <RegistryValue Name="TypesSupported" Type="integer" Value="7" />
         </RegistryKey>
         <!-- The token store goes with the service. The fallback seed file of the hardware fingerprint stays. -->
-        <RemoveFile Id="StoreFiles" Directory="StoreFolder" Name="*" On="uninstall" />
+        <RemoveFile Id="StoreFiles" Property="STORE_FOLDER_TO_EMPTY" Name="*" On="uninstall" />
         <RemoveFolder Id="StoreFolder" Directory="StoreFolder" On="uninstall" />
         <RemoveFolder Id="DataFolder" Directory="DataFolder" On="uninstall" />
       </Component>
@@ -69,6 +69,12 @@
                        Type="string" Value="&quot;[#AgentExe]&quot;" />
       </Component>
     </DirectoryRef>
+
+    <!--
+      A major upgrade uninstalls the old version, and the new one needs its token and device key. Without
+      this property Windows Installer skips the removal of the store files.
+    -->
+    <SetProperty Id="STORE_FOLDER_TO_EMPTY" Value="[StoreFolder]" After="CostFinalize" Sequence="execute" Condition="NOT UPGRADINGPRODUCTCODE" />
 
     <!--
       prepare makes %ProgramData%\TrustOrbit\agent as LocalSystem under the rule of the token store,
