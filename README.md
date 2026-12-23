@@ -60,7 +60,7 @@ The installer refuses an older system.
 
 ## Install
 
-A person downloads the installer from "Your devices" in TrustOrbit, once an Owner or Admin has turned on the device agent. Uninstalling needs administrator rights on the device.
+A person downloads the installer from "Your devices" in TrustOrbit, once an Owner or Admin has turned on the device agent. Uninstalling needs administrator rights on the device. On Windows an uninstall or an upgrade cannot close the menu of another signed-in account at once. That menu closes by itself within about two minutes, and after an upgrade it opens again at the next login.
 
 ## Build from source
 

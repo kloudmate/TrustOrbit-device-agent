@@ -103,6 +103,7 @@ func (a *agent) ready() {
 		go a.follow(id, item)
 	}
 	go a.pollLoop(context.Background())
+	go followProgram(a.logger, systray.Quit)
 }
 
 // pollLoop reads the status at once, each minute, and at each gap of refreshGaps after a refresh
