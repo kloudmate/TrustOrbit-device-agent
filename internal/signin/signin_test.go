@@ -1,12 +1,14 @@
 package signin
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -41,6 +43,14 @@ type fakeRegion struct {
 	trades    []region.CodeTrade
 	enrolls   []region.EnrollInput
 	enrollErr []error
+	requests  int
+	// noNonceFrom is the first request that answers no nonce, or 0 for none.
+	noNonceFrom int
+	// firstAsked and firstAnswers, when set, hold the answer of the first request until the test
+	// lets it go.
+	firstAsked   chan struct{}
+	firstAnswers chan struct{}
+	tries        []region.CodeTry
 }
 
 func (f *fakeRegion) Providers(context.Context, region.Region) ([]string, error) {
@@ -61,10 +71,27 @@ func (f *fakeRegion) TradeCode(_ context.Context, in region.CodeTrade) (region.S
 	return signedIn, nil
 }
 
-func (f *fakeRegion) RequestCode(context.Context, region.Region, string) error { return nil }
+// RequestCode gives a new nonce for each request, as the region does.
+func (f *fakeRegion) RequestCode(context.Context, region.Region, string) (string, error) {
+	f.mu.Lock()
+	f.requests++
+	n, held := f.requests, f.firstAnswers != nil && f.requests == 1
+	f.mu.Unlock()
+	if held {
+		close(f.firstAsked)
+		<-f.firstAnswers
+	}
+	if f.noNonceFrom > 0 && n >= f.noNonceFrom {
+		return "", nil
+	}
+	return fmt.Sprintf("%043d", n), nil
+}
 
-func (f *fakeRegion) VerifyCode(_ context.Context, _ region.Region, email, code string) (region.SignIn, error) {
-	if email != "anna@example.test" || code != "123456" {
+func (f *fakeRegion) VerifyCode(_ context.Context, in region.CodeTry) (region.SignIn, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tries = append(f.tries, in)
+	if in.Email != "anna@example.test" || in.Code != "123456" {
 		return region.SignIn{}, &region.Refusal{Status: 401, Code: "invalid_code"}
 	}
 	return signedIn, nil
@@ -114,6 +141,7 @@ type testPage struct {
 	*Page
 	region  *fakeRegion
 	service *fakeService
+	logs    *bytes.Buffer
 	now     time.Time
 	mu      sync.Mutex
 	client  *http.Client
@@ -121,7 +149,7 @@ type testPage struct {
 
 func startPage(t *testing.T) *testPage {
 	t.Helper()
-	tp := &testPage{region: &fakeRegion{}, service: &fakeService{}, now: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}
+	tp := &testPage{region: &fakeRegion{}, service: &fakeService{}, logs: &bytes.Buffer{}, now: time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)}
 	page, err := Start(Input{
 		Region:  region.Region{Name: "us", APIOrigin: "https://api.example.test", AppOrigin: "https://app.example.test"},
 		Calls:   tp.region,
@@ -133,7 +161,7 @@ func startPage(t *testing.T) *testPage {
 			defer tp.mu.Unlock()
 			return tp.now
 		},
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Logger: slog.New(slog.NewTextHandler(tp.logs, nil)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +178,17 @@ func startPage(t *testing.T) *testPage {
 		}
 	})
 	return tp
+}
+
+// logsHoldNone fails when a log line of the page holds one of the values.
+func (tp *testPage) logsHoldNone(t *testing.T, values ...string) {
+	t.Helper()
+	logs := tp.logs.String()
+	for _, v := range values {
+		if strings.Contains(logs, v) {
+			t.Errorf("a log line holds %q: %s", v, logs)
+		}
+	}
 }
 
 func (tp *testPage) advance(d time.Duration) {
@@ -373,6 +412,88 @@ func TestEmailCodeEnrollsWithAMove(t *testing.T) {
 	tp.ServeHTTP(afterPost, post)
 	if afterPost.Code != http.StatusGone || len(tp.region.enrolls) != 2 {
 		t.Errorf("a POST after the end answered %d", afterPost.Code)
+	}
+	tp.logsHoldNone(t, fmt.Sprintf("%043d", 1), "123456", "anna@example.test", sessionToken, deviceToken)
+}
+
+// Each try of the code carries the nonce of the newest request, which the page never shows.
+func TestCodeCarriesTheNonceOfItsRequest(t *testing.T) {
+	tp := startPage(t)
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	newest := fmt.Sprintf("%043d", 2)
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	if page := tp.get(t); strings.Contains(page, newest) || strings.Contains(page, fmt.Sprintf("%043d", 1)) {
+		t.Error("the page shows a nonce")
+	}
+	tp.post(t, "verify", url.Values{"code": {"123456"}})
+	tries := tp.region.tries
+	if len(tries) != 2 {
+		t.Fatalf("tries %+v", tries)
+	}
+	for _, try := range tries {
+		if try.Nonce != newest || try.Email != "anna@example.test" {
+			t.Errorf("try %+v", try)
+		}
+	}
+	tp.logsHoldNone(t, newest, "123456", "654321", "anna@example.test")
+}
+
+// A request that answers no nonce, throttled or past the nonces of the email, keeps the nonce of
+// the email's earlier request. Another email starts with none.
+func TestCodeKeepsTheNonceOfTheEmail(t *testing.T) {
+	tp := startPage(t)
+	tp.region.noNonceFrom = 2
+	first := fmt.Sprintf("%043d", 1)
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	tp.post(t, "code", url.Values{"email": {"Anna@Example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	tp.post(t, "code", url.Values{"email": {"ben@example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	tries := tp.region.tries
+	if len(tries) != 3 || tries[0].Nonce != first || tries[1].Nonce != first || tries[2].Nonce != "" || tries[2].Email != "ben@example.test" {
+		t.Fatalf("tries %+v", tries)
+	}
+	if page := tp.get(t); strings.Contains(page, first) {
+		t.Error("the page shows a nonce")
+	}
+	tp.logsHoldNone(t, first, "654321", "anna@example.test", "ben@example.test")
+}
+
+// The answer of an older request that comes back after a newer one keeps none of its nonce: the
+// open code is the one of the newer request.
+func TestLateAnswerKeepsTheNewerNonce(t *testing.T) {
+	tp := startPage(t)
+	tp.region.firstAsked, tp.region.firstAnswers = make(chan struct{}), make(chan struct{})
+	late := make(chan struct{})
+	go func() {
+		defer close(late)
+		tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	}()
+	<-tp.region.firstAsked
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	close(tp.region.firstAnswers)
+	<-late
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	if tries := tp.region.tries; len(tries) != 1 || tries[0].Nonce != fmt.Sprintf("%043d", 2) {
+		t.Fatalf("tries %+v", tries)
+	}
+}
+
+// A sign-in spends the code, so a later request that answers no nonce sends none.
+func TestSignInSpendsTheNonce(t *testing.T) {
+	tp := startPage(t)
+	tp.region.noNonceFrom = 2
+	tp.region.enrollErr = []error{&region.Refusal{Status: 401, Code: "unauthenticated"}}
+	tp.signInWithCode(t)
+	tp.post(t, "enroll", url.Values{"name": {"Anna's MacBook"}})
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	tries := tp.region.tries
+	if len(tries) != 2 || tries[0].Nonce != fmt.Sprintf("%043d", 1) || tries[1].Nonce != "" {
+		t.Fatalf("tries %+v", tries)
 	}
 }
 

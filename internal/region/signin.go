@@ -47,6 +47,15 @@ type CodeTrade struct {
 	Port         int
 }
 
+// CodeTry is a try of an emailed code. Nonce is the nonce that the request of the code gave, or
+// empty.
+type CodeTry struct {
+	Region Region
+	Email  string
+	Code   string
+	Nonce  string
+}
+
 type EnrollInput struct {
 	Region              Region
 	SessionToken        string
@@ -75,7 +84,11 @@ const (
 	maxTokenBytes = 512
 )
 
-var providerPattern = regexp.MustCompile(`^[a-z]{1,32}$`)
+var (
+	providerPattern = regexp.MustCompile(`^[a-z]{1,32}$`)
+	// noncePattern is the shape of a code nonce: 32 random bytes in base64url.
+	noncePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+)
 
 // Providers gives the providers of single sign-on that the region offers.
 func (c *Client) Providers(ctx context.Context, r Region) ([]string, error) {
@@ -130,18 +143,33 @@ func (c *Client) TradeCode(ctx context.Context, in CodeTrade) (SignIn, error) {
 	return c.signIn(ctx, call{region: in.Region, method: http.MethodPost, path: "/agent/sign-in/token", want: http.StatusOK}, body)
 }
 
-// RequestCode asks the region to email a sign-in code.
-func (c *Client) RequestCode(ctx context.Context, r Region, email string) error {
+// RequestCode asks the region to email a sign-in code, and gives the nonce of the request, or empty.
+// The nonce ties the code to this request: past the ceiling of wrong codes of the email, the region
+// holds a try with it only by the wait of its own address and the wrong tries of its code, so a
+// stranger cannot keep the person waiting. A nonce off its shape is taken as none, since it only
+// shortens a wait.
+func (c *Client) RequestCode(ctx context.Context, r Region, email string) (string, error) {
 	var answer struct {
-		NextCodeAt string `json:"nextCodeAt"`
+		NextCodeAt string          `json:"nextCodeAt"`
+		Nonce      json.RawMessage `json:"nonce"`
 	}
-	return c.callJSON(ctx, call{region: r, method: http.MethodPost, path: "/agent/sign-in/code", want: http.StatusAccepted}, map[string]any{"email": email}, &answer)
+	if err := c.callJSON(ctx, call{region: r, method: http.MethodPost, path: "/agent/sign-in/code", want: http.StatusAccepted}, map[string]any{"email": email}, &answer); err != nil {
+		return "", err
+	}
+	var nonce string
+	if json.Unmarshal(answer.Nonce, &nonce) != nil || !noncePattern.MatchString(nonce) {
+		return "", nil
+	}
+	return nonce, nil
 }
 
 // VerifyCode trades an emailed code for a session of host agent.
-func (c *Client) VerifyCode(ctx context.Context, r Region, email, code string) (SignIn, error) {
-	body := map[string]any{"email": email, "code": code}
-	return c.signIn(ctx, call{region: r, method: http.MethodPost, path: "/agent/sign-in/code/verify", want: http.StatusOK}, body)
+func (c *Client) VerifyCode(ctx context.Context, in CodeTry) (SignIn, error) {
+	body := map[string]any{"email": in.Email, "code": in.Code}
+	if in.Nonce != "" {
+		body["nonce"] = in.Nonce
+	}
+	return c.signIn(ctx, call{region: in.Region, method: http.MethodPost, path: "/agent/sign-in/code/verify", want: http.StatusOK}, body)
 }
 
 func (c *Client) signIn(ctx context.Context, in call, body any) (SignIn, error) {
