@@ -1334,3 +1334,113 @@ func TestRegionWaitAndReportsOutliveARestart(t *testing.T) {
 		t.Errorf("report times %v, want only the one of the last hour", saved.RecentReports)
 	}
 }
+
+// restart gives a service that knows only what the store holds.
+func (w *world) restart(t *testing.T) *Service {
+	t.Helper()
+	restarted, err := New(w.service.Input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return restarted
+}
+
+// A wait taken while the clock was days ahead does not hold the device back once the clock is right,
+// in the running service or after a restart.
+func TestRegionWaitEndsWhenTheClockIsSetBack(t *testing.T) {
+	for name, restarted := range map[string]bool{"running": false, "restarted": true} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.enroll(t)
+			start := w.now
+			w.now = start.Add(72 * time.Hour)
+			w.region.header = map[string]string{"Retry-After": "1800"}
+			w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+			w.service.cycle(context.Background(), wakeEnrolled)
+			w.now = start.Add(time.Minute)
+			s := w.service
+			if restarted {
+				s = w.restart(t)
+			}
+			if next, cause := s.nextWake(); cause != wakeTick || next.Sub(w.now) > time.Hour {
+				t.Errorf("next wake %v at %v", cause, next)
+			}
+			// The region still refuses the first report after the change. Its new wait holds.
+			s.cycle(context.Background(), wakeTick)
+			if w.region.count() != 2 {
+				t.Fatalf("%d reports at the first tick with the right clock, want 2", w.region.count())
+			}
+			end := w.now.Add(30 * time.Minute)
+			w.region.answer(200, `{"intervalHours":24,"latestVersion":"0.1.0"}`)
+			w.now = end.Add(-time.Second)
+			s.cycle(context.Background(), wakeTick)
+			if w.region.count() != 2 || !s.holdUntil.Equal(end) {
+				t.Fatalf("%d reports within the new wait, which ends at %v", w.region.count(), s.holdUntil)
+			}
+			w.now = end
+			s.cycle(context.Background(), wakeRetry)
+			if w.region.count() != 3 {
+				t.Errorf("%d reports after the new wait, want 3", w.region.count())
+			}
+		})
+	}
+}
+
+// Check now works again as soon as the clock is right.
+func TestCheckNowAfterAWaitOfAWrongClock(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	start := w.now
+	w.now = start.Add(72 * time.Hour)
+	w.region.header = map[string]string{"Retry-After": "1800"}
+	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	w.now = start.Add(time.Minute)
+	restarted := w.restart(t)
+	if err := restarted.CheckNow(console, nil); err != nil || !checkAsked(restarted) {
+		t.Errorf("a Check now with the right clock was not taken: %v", err)
+	}
+}
+
+// The longest wait that the agent takes holds in full, from its first moment and over a restart.
+func TestLongestRegionWaitHolds(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	w.region.header = map[string]string{"Retry-After": "86400"}
+	w.region.answer(429, `{"error":{"code":"too_many_reports","requestId":"r"}}`)
+	w.service.cycle(context.Background(), wakeEnrolled)
+	end := w.now.Add(region.MaxRetryAfter)
+	for _, s := range []*Service{w.service, w.restart(t)} {
+		for _, at := range []time.Time{end.Add(-region.MaxRetryAfter), end.Add(-time.Second)} {
+			w.now = at
+			s.cycle(context.Background(), wakeTick)
+			if w.region.count() != 1 || !s.holdUntil.Equal(end) {
+				t.Fatalf("%d reports %v before the end of the wait", w.region.count(), end.Sub(at))
+			}
+		}
+	}
+}
+
+// Reports sent while the clock was days ahead count as sent now once the clock is right. So they
+// keep the budget for one more hour, not for days.
+func TestReportBudgetAfterAClockSetBack(t *testing.T) {
+	w := newWorld(t)
+	w.enroll(t)
+	start := w.now
+	w.now = start.Add(72 * time.Hour)
+	for range checkNowBudget {
+		w.service.cycle(context.Background(), wakeCheck)
+	}
+	w.now = start.Add(time.Minute)
+	restarted := w.restart(t)
+	for _, after := range []time.Duration{0, reportWindow - time.Second} {
+		w.now = start.Add(time.Minute + after)
+		if err := restarted.CheckNow(console, nil); err != nil || checkAsked(restarted) {
+			t.Errorf("a Check now %v after the change passed the budget: %v", after, err)
+		}
+	}
+	w.now = start.Add(time.Minute + reportWindow)
+	if err := restarted.CheckNow(console, nil); err != nil || !checkAsked(restarted) {
+		t.Errorf("a Check now an hour after the change was not taken: %v", err)
+	}
+}
