@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"os/exec"
 	"strings"
 	"time"
@@ -58,3 +59,7 @@ func readSessionLock(ctx context.Context) *read.SessionLock {
 func setIcon(icon []byte) {
 	systray.SetTemplateIcon(icon, icon)
 }
+
+// followProgram does nothing: the installer and uninstall.sh end the user part in each session with
+// launchctl.
+func followProgram(*slog.Logger, func()) {}
