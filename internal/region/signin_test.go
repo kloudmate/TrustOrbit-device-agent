@@ -116,6 +116,7 @@ func TestCodeWithNoNonce(t *testing.T) {
 	for name, body := range map[string]string{
 		"no nonce":            `{"nextCodeAt":"2026-12-16T10:01:00.000Z"}`,
 		"a short nonce":       `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce[1:] + `"}`,
+		"a long nonce":        `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce + `A"}`,
 		"a nonce off base64":  `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":"` + nonce[1:] + `/"}`,
 		"a nonce of a number": `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":1}`,
 		"a null nonce":        `{"nextCodeAt":"2026-12-16T10:01:00.000Z","nonce":null}`,

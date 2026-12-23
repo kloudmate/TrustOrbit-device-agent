@@ -46,7 +46,11 @@ type fakeRegion struct {
 	requests  int
 	// noNonceFrom is the first request that answers no nonce, or 0 for none.
 	noNonceFrom int
-	tries       []region.CodeTry
+	// firstAsked and firstAnswers, when set, hold the answer of the first request until the test
+	// lets it go.
+	firstAsked   chan struct{}
+	firstAnswers chan struct{}
+	tries        []region.CodeTry
 }
 
 func (f *fakeRegion) Providers(context.Context, region.Region) ([]string, error) {
@@ -70,12 +74,17 @@ func (f *fakeRegion) TradeCode(_ context.Context, in region.CodeTrade) (region.S
 // RequestCode gives a new nonce for each request, as the region does.
 func (f *fakeRegion) RequestCode(context.Context, region.Region, string) (string, error) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	f.requests++
-	if f.noNonceFrom > 0 && f.requests >= f.noNonceFrom {
+	n, held := f.requests, f.firstAnswers != nil && f.requests == 1
+	f.mu.Unlock()
+	if held {
+		close(f.firstAsked)
+		<-f.firstAnswers
+	}
+	if f.noNonceFrom > 0 && n >= f.noNonceFrom {
 		return "", nil
 	}
-	return fmt.Sprintf("%043d", f.requests), nil
+	return fmt.Sprintf("%043d", n), nil
 }
 
 func (f *fakeRegion) VerifyCode(_ context.Context, in region.CodeTry) (region.SignIn, error) {
@@ -439,10 +448,51 @@ func TestCodeKeepsTheNonceOfTheEmail(t *testing.T) {
 	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
 	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
 	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	tp.post(t, "code", url.Values{"email": {"Anna@Example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
 	tp.post(t, "code", url.Values{"email": {"ben@example.test"}})
 	tp.post(t, "verify", url.Values{"code": {"654321"}})
 	tries := tp.region.tries
-	if len(tries) != 2 || tries[0].Nonce != first || tries[1].Nonce != "" || tries[1].Email != "ben@example.test" {
+	if len(tries) != 3 || tries[0].Nonce != first || tries[1].Nonce != first || tries[2].Nonce != "" || tries[2].Email != "ben@example.test" {
+		t.Fatalf("tries %+v", tries)
+	}
+	if page := tp.get(t); strings.Contains(page, first) {
+		t.Error("the page shows a nonce")
+	}
+	tp.logsHoldNone(t, first, "654321", "anna@example.test", "ben@example.test")
+}
+
+// The answer of an older request that comes back after a newer one keeps none of its nonce: the
+// open code is the one of the newer request.
+func TestLateAnswerKeepsTheNewerNonce(t *testing.T) {
+	tp := startPage(t)
+	tp.region.firstAsked, tp.region.firstAnswers = make(chan struct{}), make(chan struct{})
+	late := make(chan struct{})
+	go func() {
+		defer close(late)
+		tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	}()
+	<-tp.region.firstAsked
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	close(tp.region.firstAnswers)
+	<-late
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	if tries := tp.region.tries; len(tries) != 1 || tries[0].Nonce != fmt.Sprintf("%043d", 2) {
+		t.Fatalf("tries %+v", tries)
+	}
+}
+
+// A sign-in spends the code, so a later request that answers no nonce sends none.
+func TestSignInSpendsTheNonce(t *testing.T) {
+	tp := startPage(t)
+	tp.region.noNonceFrom = 2
+	tp.region.enrollErr = []error{&region.Refusal{Status: 401, Code: "unauthenticated"}}
+	tp.signInWithCode(t)
+	tp.post(t, "enroll", url.Values{"name": {"Anna's MacBook"}})
+	tp.post(t, "code", url.Values{"email": {"anna@example.test"}})
+	tp.post(t, "verify", url.Values{"code": {"654321"}})
+	tries := tp.region.tries
+	if len(tries) != 2 || tries[0].Nonce != fmt.Sprintf("%043d", 1) || tries[1].Nonce != "" {
 		t.Fatalf("tries %+v", tries)
 	}
 }

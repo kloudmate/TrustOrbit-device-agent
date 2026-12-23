@@ -98,10 +98,14 @@ type Page struct {
 	providers []string
 	email     string
 	// nonce is the nonce of the open code request. It lives only in memory, with the page.
-	nonce   string
-	name    string
-	flow    *ssoFlow
-	session *region.SignIn
+	nonce string
+	// codeRequests counts the code requests sent, and codeAnswered is the newest one whose answer
+	// is kept, so that an older answer that comes back late never replaces the nonce of a newer one.
+	codeRequests int
+	codeAnswered int
+	name         string
+	flow         *ssoFlow
+	session      *region.SignIn
 }
 
 // ssoFlow binds the code of the region to this page: the state comes back with the code, and the
@@ -344,19 +348,28 @@ func (p *Page) requestCode(ctx context.Context, email string) {
 		p.fail("error.invalid_input")
 		return
 	}
+	p.mu.Lock()
+	p.codeRequests++
+	request := p.codeRequests
+	p.mu.Unlock()
 	nonce, err := p.in.Calls.RequestCode(ctx, p.in.Region, email)
 	if err != nil {
 		p.refused(err)
 		return
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if request < p.codeAnswered {
+		return
+	}
 	// A throttled request, or one past the nonces of the email, answers none, while the nonce of an
-	// earlier request of the same email still holds for the open code.
-	if nonce == "" && email == p.email {
+	// earlier request of the same email still holds for the open code. An email that differs only
+	// in case is the same address.
+	if nonce == "" && strings.EqualFold(email, p.email) {
 		nonce = p.nonce
 	}
+	p.codeAnswered = request
 	p.step, p.email, p.nonce, p.message = stepCode, email, nonce, ""
-	p.mu.Unlock()
 }
 
 var codePattern = regexp.MustCompile(`^[0-9]{6}$`)
@@ -381,7 +394,8 @@ func (p *Page) verifyCode(ctx context.Context, code string) {
 func (p *Page) signedIn(in region.SignIn) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.session, p.step, p.message = &in, stepDevice, ""
+	// The code of the nonce is spent once a sign-in succeeds.
+	p.session, p.step, p.message, p.nonce = &in, stepDevice, "", ""
 }
 
 var namePattern = regexp.MustCompile(`^[\p{L}\p{N} '.()-]+$`)
