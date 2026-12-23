@@ -585,6 +585,40 @@ func TestSSOOfAnUnknownProviderIsRefused(t *testing.T) {
 	}
 }
 
+// A second try with the same account gets the same refusal, so the page says what to do instead.
+func TestRefusedAccountIsNamed(t *testing.T) {
+	for code, want := range map[string]string{
+		"personal_account":   "A personal account cannot sign in here. Use your work account.",
+		"email_not_verified": "has not verified the email of this account",
+		"no_invitation":      "This account has no invitation to TrustOrbit.",
+		"binding_refused":    "This account cannot sign in here. Use your work account, or another way to sign in.",
+	} {
+		t.Run(code, func(t *testing.T) {
+			tp := startPage(t)
+			tp.get(t)
+			tp.post(t, "sso", url.Values{"provider": {"microsoft"}})
+			tp.do(t, request{method: http.MethodGet, path: "/callback?error=" + code + "&state=" + tp.region.sso[0].State})
+			if page := tp.get(t); !strings.Contains(page, want) || !strings.Contains(page, "Email me a code") {
+				t.Errorf("page lacks %q: %s", want, page)
+			}
+		})
+	}
+}
+
+// The region gives a session to a member of a read-only organization, and denies the enrollment.
+func TestReadOnlyOrganizationIsNamed(t *testing.T) {
+	tp := startPage(t)
+	tp.region.enrollErr = []error{&region.Refusal{Status: 403, Code: "denied"}}
+	tp.signInWithCode(t)
+	tp.post(t, "enroll", url.Values{"name": {"Anna's MacBook"}})
+	if page := tp.get(t); !strings.Contains(page, "Your organization is read-only in TrustOrbit") {
+		t.Errorf("page: %s", page)
+	}
+	if len(tp.service.stored) != 0 {
+		t.Error("a token was stored after a denied enrollment")
+	}
+}
+
 func TestCallbackErrorIsShown(t *testing.T) {
 	tp := startPage(t)
 	tp.get(t)
