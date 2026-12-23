@@ -6,7 +6,12 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="TrustOrbit Agent" Manufacturer="KloudMate" Version="$(var.Version)"
            UpgradeCode="6a1f3e52-9c4b-4d7e-8f21-3b5d7c0a9e64" Scope="perMachine" InstallerVersion="500">
-    <MajorUpgrade DowngradeErrorMessage="A newer version of TrustOrbit Agent is already installed." />
+    <!--
+      The removal of the old version is part of the install transaction, so a new version that fails to
+      install rolls back to the old one. The default schedule removes it before the transaction, and a
+      failure then leaves the device with no agent.
+    -->
+    <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="A newer version of TrustOrbit Agent is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <!--
