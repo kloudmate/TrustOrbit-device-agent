@@ -4,9 +4,13 @@
 <dict>
 	<key>Label</key>
 	<string>com.kloudmate.trustorbit.agent.user</string>
+	<!-- macOS lists the job under this app once both carry one team ID. A test build has none, so
+	     macOS then shows the name of the program file. -->
+	<key>AssociatedBundleIdentifiers</key>
+	<string>com.kloudmate.trustorbit.agent.user</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Applications/TrustOrbit Agent.app/Contents/MacOS/agent</string>
+		<string>/Applications/TrustOrbit Agent.app/Contents/MacOS/TrustOrbit Agent</string>
 	</array>
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>

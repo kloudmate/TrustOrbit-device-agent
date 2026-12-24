@@ -62,19 +62,19 @@ done
 
 APP="$WORK/root/Applications/TrustOrbit Agent.app"
 /bin/mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Helpers" "$WORK/root/Library/LaunchDaemons" "$WORK/root/Library/LaunchAgents"
-/usr/bin/lipo -create -output "$APP/Contents/MacOS/agent" "$WORK/agent-arm64" "$WORK/agent-amd64"
-/usr/bin/lipo -create -output "$APP/Contents/Helpers/agentd" "$WORK/agentd-arm64" "$WORK/agentd-amd64"
+/usr/bin/lipo -create -output "$APP/Contents/MacOS/TrustOrbit Agent" "$WORK/agent-arm64" "$WORK/agent-amd64"
+/usr/bin/lipo -create -output "$APP/Contents/Helpers/TrustOrbit Agent Service" "$WORK/agentd-arm64" "$WORK/agentd-amd64"
 /usr/bin/sed "s/@VERSION@/$VERSION/g" "$HERE/Info.plist" >"$APP/Contents/Info.plist"
 /bin/cp "$HERE/$SERVICE_ID.plist" "$WORK/root/Library/LaunchDaemons/"
 /bin/cp "$HERE/$USER_ID.plist" "$WORK/root/Library/LaunchAgents/"
-/bin/chmod 0755 "$APP/Contents/MacOS/agent" "$APP/Contents/Helpers/agentd"
+/bin/chmod 0755 "$APP/Contents/MacOS/TrustOrbit Agent" "$APP/Contents/Helpers/TrustOrbit Agent Service"
 /bin/chmod 0644 "$APP/Contents/Info.plist" "$WORK/root/Library/LaunchDaemons/$SERVICE_ID.plist" "$WORK/root/Library/LaunchAgents/$USER_ID.plist"
 
 # The helper is signed first, as the signature of the app seals it.
 TIMESTAMP=--timestamp=none
 [ -n "$TEAM_ID" ] && TIMESTAMP=--timestamp
 /usr/bin/codesign --force --sign "$SIGN_AS" --options runtime $TIMESTAMP --identifier "$SERVICE_ID" \
-	--entitlements "$HERE/entitlements.plist" "$APP/Contents/Helpers/agentd"
+	--entitlements "$HERE/entitlements.plist" "$APP/Contents/Helpers/TrustOrbit Agent Service"
 /usr/bin/codesign --force --sign "$SIGN_AS" --options runtime $TIMESTAMP --identifier "$USER_ID" \
 	--entitlements "$HERE/entitlements.plist" "$APP"
 /usr/bin/codesign --verify --strict --deep "$APP"
