@@ -94,7 +94,7 @@ import (
 const (
 	SocketPath = "/var/run/com.kloudmate.trustorbit.agent/agent.sock"
 	// UserPartPath is the user part inside the app, which root owns with mode 0755.
-	UserPartPath = "/Applications/TrustOrbit Agent.app/Contents/MacOS/agent"
+	UserPartPath = "/Applications/TrustOrbit Agent.app/Contents/MacOS/TrustOrbit Agent"
 	dialTimeout  = 5 * time.Second
 )
 

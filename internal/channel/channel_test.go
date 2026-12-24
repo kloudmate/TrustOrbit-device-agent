@@ -20,7 +20,7 @@ import (
 )
 
 func TestAdmitMac(t *testing.T) {
-	r := Rules{UserPartPath: "/Applications/TrustOrbit Agent.app/Contents/MacOS/agent"}
+	r := Rules{UserPartPath: "/Applications/TrustOrbit Agent.app/Contents/MacOS/TrustOrbit Agent"}
 	good := Peer{Account: "501", ConsoleAccount: "501", Path: r.UserPartPath}
 	with := func(change func(*Peer)) Peer { p := good; change(&p); return p }
 	cases := map[string]struct {
